@@ -1,5 +1,7 @@
 # 프로젝트 컨텍스트 및 히스토리 — Codex Session Monitor
 
+**현재 코드 상태:** 인계 명세를 바탕으로 v0.2.0 Rust CLI/TUI를 새로 구현했다. 실제 데몬 0.167.1에서 `info`, Loaded 2개, Stored Today 10개 조회를 확인했다. 기존 프로토타입의 복원이나 과거 Stored=0 원인 해결을 의미하지 않는다. 구현·검증·미검증 항목은 [CURRENT_IMPLEMENTATION.md](CURRENT_IMPLEMENTATION.md)를 먼저 확인한다. 아래 내용은 기존 설계·관측 이력이다.
+
 **업데이트:** 2026-11-11 KST  
 **원래 문제:** Codex CLI의 `codex agents` 목록에서 **내가 보고 싶은 세션만 따로 골라 지속 관찰할 수 없는 것**  
 **개발 환경:** Windows 11, PowerShell, Visual Studio Community 2026 (MSVC + Windows SDK), Rust stable MSVC  

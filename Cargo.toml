@@ -1,0 +1,20 @@
+[package]
+name = "codex-session-probe"
+version = "0.2.0"
+edition = "2024"
+description = "Read-only monitor for an existing Codex App Server"
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+ratatui = "0.29"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+tungstenite = "0.26"
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Networking_WinSock", "Win32_System_IO", "Win32_System_Memory"] }

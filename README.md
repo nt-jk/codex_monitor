@@ -1,4 +1,24 @@
-# Codex Session Monitor — 정식 개발 이관 패키지
+# Codex Session Monitor
+
+현재 저장소에는 인계 문서를 바탕으로 새로 구현한 Rust 앱 `codex-session-probe` v0.2.0이 있습니다. 이전 프로토타입의 원본 복원은 아닙니다. Windows의 기존 Codex 데몬에만 연결하며, 세션 생성·재개·중단 API는 호출하지 않습니다.
+
+```powershell
+cargo build --release --locked
+.\target\release\codex-session-probe.exe info
+.\target\release\codex-session-probe.exe list --scope loaded
+.\target\release\codex-session-probe.exe list --range today
+.\target\release\codex-session-probe.exe tui
+```
+
+명령 없이 실행해도 TUI가 열립니다. 방향키로 이동하고 `Space`로 선택, `Enter`로 선택 세션 모니터, `Esc`로 선택 화면, `f`로 날짜 필터, `r`로 새로고침, `q`로 종료합니다. 모니터 화면의 `Space`는 해당 세션을 선택 해제합니다. 선택 화면은 Loaded 목록을 사용하며, 모니터 화면에서는 선택한 ID만 조회합니다.
+
+선택 정보는 `%LOCALAPPDATA%\CodexSessionMonitor\selected-threads.json`에 저장합니다. 지원 버전은 공식 소스를 대조한 `0.167.0`, `0.167.1`입니다. 상세 구현·API 경계·실행 결과·미검증 항목은 [현재 구현 기록](docs/CURRENT_IMPLEMENTATION.md)을 참고하세요.
+
+아래는 이전 인계 패키지의 기록입니다. 당시 실행 결과와 현재 구현의 검증 결과는 구분해야 합니다.
+
+---
+
+# 기존 정식 개발 이관 패키지
 
 > 기준일: 2026-11-11 (Asia/Seoul)  
 > 대상: Windows 11 + Codex CLI 0.167.0 + Rust (`x86_64-pc-windows-msvc`)  
