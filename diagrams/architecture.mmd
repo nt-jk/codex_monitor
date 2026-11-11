@@ -1,0 +1,30 @@
+flowchart LR
+    subgraph Viewer["Rust TUI 프로그램 (우리가 구현)"]
+      UI["세션 선택/모니터 UI\n오늘 · 7일 · 1개월 · 전체"]
+      Selection["선택 관리자\nThread ID 체크 목록"]
+      Client["읽기 전용 API 클라이언트\ninitialize + JSON-RPC"]
+      JSON[("뷰어 소유 selected-threads.json")]
+      UI --> Selection
+      Selection -->|선택된 ID만 조회| Client
+      Selection -->|선택 및 필터 저장| JSON
+      Client -->|상태 표시| UI
+    end
+
+    subgraph Codex["기존 Codex (사용자 PC에서 실행 중)"]
+      Daemon["Codex App Server daemon 0.167.0\nWindows UDS + WebSocket"]
+      Threads["로드/저장 세션\nThread status / flags"]
+      Internal[("Codex 내부 저장소\nDB · rollout · 설정 · 메모리")]
+      Daemon --> Threads
+      Daemon -.-> Internal
+    end
+
+    Client -->|"thread/loaded/list · thread/read"| Daemon
+    Guard["보호 규칙\nCodex 파일 직접 수정 금지\n세션 생성/중단/재개 금지"]
+    Guard -.->|직접 변경 없음| Internal
+
+    classDef own fill:#EAF5FF,stroke:#6AADD6,color:#153D58;
+    classDef codex fill:#EBF7EE,stroke:#80BD92,color:#25553C;
+    classDef note fill:#FFF7E6,stroke:#E2BE7A,color:#6C5121;
+    class UI,Selection,Client own;
+    class Daemon,Threads codex;
+    class JSON,Internal,Guard note;

@@ -1,0 +1,103 @@
+# Codex Session Monitor — 정식 개발 이관 패키지
+
+> 기준일: 2026-11-11 (Asia/Seoul)  
+> 대상: Windows 11 + Codex CLI 0.167.0 + Rust (`x86_64-pc-windows-msvc`)  
+> 목적: **`codex agents`에 표시되는 모든 작업 중 내가 고른 세션만 별도 Rust TUI로 관찰**
+
+![아키텍처 그림](diagrams/architecture.png)
+
+## 0. 반드시 알아둘 점 — 원본 소스의 출처
+
+**기존에 만들어 실행한 `codex-session-probe` v0.1.0 소스가 정식 이관의 출발점이다.** 이 이관 패키지는 그 소스를 다시 내보낸 것이 아니라, 이전 채팅에서 합의한 요구사항과 실기기 검증 내용을 **문서·도식·참고 코드로 재구성한 것**이다.
+
+이전 프로토타입 다운로드 링크(원본 Rust 소스 및 Windows EXE 포함):  
+[**codex-session-probe-v0.1.0-windows-x64.zip (기존 Library 파일)**](https://chatgpt.com/library?file_id=libfile_fde3_f-411f97a9b0c4819182d04b0359c85829_be424e8ee3648191811753b867445740&account_id=personal)
+
+이 링크의 ZIP은 이관 패키지에 **포함되지 않았다**. 현재 작성 환경에서는 이전 Library ZIP의 원본 바이트를 다시 열어 검증할 수 없기 때문이다. 사용자 PC의 `C:\Users\natha\Downloads\codex-session-probe` 아래에 이미 압축 해제한 `Cargo.toml`, `Cargo.lock`, `src/`가 있다면 그것을 사용한다. `reference/status_mapping.rs`는 **새롭게 정리한 예시 소스**이며 원본 파일이라고 주장하지 않는다.
+
+## 1. 이 패키지에 포함된 내용
+
+| 위치 | 용도 |
+|---|---|
+| `docs/PROJECT_HANDOFF.md` | 문제의 출발점, 요구사항, 결정·검증·미해결 이슈를 통합한 핵심 문서 |
+| `docs/REQUIREMENTS.md` | 기능/비기능 요구사항과 범위 |
+| `docs/PROTOCOL_AND_STATUS.md` | 데몬 API, `codex agents` Status 정확한 매핑 및 안전성 |
+| `docs/IMPLEMENTATION_PLAN.md` | Rust CLI 프로토타입에서 TUI로 확장하는 단계별 계획 |
+| `docs/TEST_PLAN.md` | Windows 실기기·모의 서버 검증 시나리오 |
+| `docs/CODEX_PROMPT.md` | 새 Codex CLI 세션에 그대로 붙일 첫 작업 지시 |
+| `AGENTS.md` | Codex 개발 세션의 지속 규칙 |
+| `reference/status_mapping.rs` | 공식 상태 규칙을 반영한 **독립형 참고 Rust 코드** (미빌드) |
+| `diagrams/architecture.png` | 요청한 그림 1장 — 기존 설계를 재작성한 아키텍처 이미지 |
+| `diagrams/architecture.mmd` | 그림의 편집 가능한 Mermaid 텍스트 버전 |
+| `diagrams/architecture.svg`, `.dot` | 편집/렌더용 Graphviz 버전 |
+| `scripts/merge_handoff.ps1` | 사용자의 기존 Rust repo에 문서만 안전하게 복사하는 스크립트 |
+| `scripts/export_combined_project.ps1` | 로컬의 **진짜 원본 Rust 소스 + 문서**를 하나의 ZIP으로 다시 묶기(선택) |
+
+## 2. 내 PC에서 정식 프로젝트로 이관
+
+1. **기존 소스 확인:** `C:\Users\natha\Downloads\codex-session-probe\Cargo.toml`와 `src/` 존재 여부를 확인한다.
+2. **이관 ZIP 해제:** 예) `C:\Users\natha\Downloads\CodexSessionMonitor-Handoff`.
+3. 기존 프로젝트 폴더로 문서만 가져온다(원본 소스 덮어쓰기 금지):
+
+```powershell
+cd "C:\Users\natha\Downloads\CodexSessionMonitor-Handoff"
+.\scripts\merge_handoff.ps1 -RepoPath "C:\Users\natha\Downloads\codex-session-probe"
+```
+
+4. 기존 Rust 프로젝트 폴더에서 Codex CLI를 실행한다:
+
+```powershell
+cd "C:\Users\natha\Downloads\codex-session-probe"
+codex
+```
+
+5. 새 세션에 [`docs/CODEX_PROMPT.md`](docs/CODEX_PROMPT.md)의 내용을 전달한다. 이 문서를 먼저 읽고 **코드 구조 파악 → API 검증 → 단계별 TUI 구현**을 시작하게 한다.
+
+기존 파일과 이름이 겹치면 병합 스크립트는 기본적으로 **덮어쓰지 않고 건너뛴다**. 우선 문서와 프로젝트 소스를 나란히 보존하는 것이 목적이다.
+
+**진짜 Rust 원본 코드까지 포함한 통합 ZIP**이 필요하면, 문서를 합친 후 이관 패키지의 폴더에서 다음을 실행한다. 스크립트는 `src/`, `Cargo.toml`, `tests/`, 문서를 모아서 새 ZIP을 만들며 기존 프로젝트를 바꾸지 않는다.
+
+```powershell
+.\scripts\export_combined_project.ps1 -RepoPath "C:\Users\natha\Downloads\codex-session-probe"
+```
+
+출력: `C:\Users\natha\Downloads\CodexSessionMonitor-Project.zip`. 기존 파일이 있으면 덮어쓰지 않고 종료한다.
+
+## 3. 이미 확인된 사실
+
+```text
+.\codex-session-probe.exe info
+Endpoint: unix://C:\Users\natha\.codex\app-server-control\app-server-control.sock
+Daemon version: 0.167.0
+Platform: windows / windows
+Connected. No session list requested.
+
+.\codex-session-probe.exe list --range today
+0 session(s) | scope=Stored | range=Today | timezone=Asia/Seoul
+
+.\codex-session-probe.exe list --scope loaded
+2 session(s) | scope=Loaded | range=All | timezone=Asia/Seoul
+2026-11-11T10:04:32  idle
+2026-11-11T10:02:24  active  repro-service 빌드·SEP 테스트
+```
+
+**실기기에서 데몬 연결과 `loaded` 세션·상태 조회는 성공**했다. `stored` 목록이 0개였던 이유, 변경 이벤트의 안정성, 선택 JSON 저장, 완성 TUI 동작은 **아직 실기기 검증을 완료하지 않았다**.
+
+## 4. 구현에서 절대 지켜야 할 경계
+
+- 뷰어는 기존 로컬 데몬에 **연결**한다. 새로운 데몬을 실행하거나 죽이지 않는다.
+- Codex 로컬 DB, `.codex` 설정/메모리/rollout 파일을 **직접 수정하지 않는다**. 가능하면 직접 열지도 않는다.
+- 세션 생성·재개·삭제·중단·입력 등의 **변경 API를 호출하지 않는다**.
+- 사용자 선택 목록은 **뷰어 자체 JSON 파일**에만 저장한다.
+- 서버 조회 API가 내부적으로 DB·파일을 읽거나 유지보수를 할 수 있다. 그러므로 단순히 “read라는 이름이니 절대 부작용 없음”이라고 단정하지 않고 검증한다.
+- 자동 감지한 새 세션은 **선택 후보에만 추가**하고 모니터링 화면에는 자동 추가하지 않는다.
+
+## 5. 참고할 공식 자료
+
+- [Codex App Server 문서](https://learn.chatgpt.com/docs/app-server)
+- [OpenAI Codex Rust 저장소](https://github.com/openai/codex/tree/rust-v0.167.0/codex-rs)
+- [`agents_overview_view.rs` (0.167.0): Status 매핑](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/tui/src/app/agents_overview_view.rs)
+- [`agents_overview_threads.rs` (0.167.0): loaded/list + read 흐름](https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/tui/src/app/agents_overview_threads.rs)
+- [App-server의 `useStateDbOnly` 등 조회 정책](https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md)
+
+이 문서는 별도 모델이나 새 채팅에서 **문맥을 넘기기 위한 기록**이며, 테스트하지 않은 것을 완료로 표시하지 않는다.

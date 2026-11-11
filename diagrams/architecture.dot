@@ -1,0 +1,30 @@
+digraph Handoff {
+  graph [rankdir=LR, bgcolor="#F7FAFD", pad="0.38", margin="0.12", nodesep="0.62", ranksep="0.80", fontname="Noto Sans CJK KR", label="Codex 세션 선택 모니터 · Rust TUI 구조 (설계 재작성본)", labelloc=t, fontsize=23, fontcolor="#172C43", splines=ortho];
+  node [shape=box, style="rounded,filled", margin="0.26,0.15", fontname="Noto Sans CJK KR", fontsize=13, penwidth=1.5, color="#BDD3E6", fontcolor="#16344F", fillcolor="#FFFFFF"];
+  edge [fontname="Noto Sans CJK KR", fontsize=10, color="#58738A", arrowsize=0.74, penwidth=1.45];
+
+  subgraph cluster_own {
+    label="우리가 구현하는 Rust 프로그램"; labelloc=t; fontsize=15; fontname="Noto Sans CJK KR"; fontcolor="#13507F"; style="rounded,filled"; bgcolor="#EAF5FF"; color="#AECDE6"; penwidth=1.5;
+    ui [label="Rust TUI\n목록 · 필터 · 선택 · Status", fillcolor="#FFFFFF"];
+    selection [label="선택 상태 관리\nThread ID + 시작일 필터", fillcolor="#FFFFFF"];
+    adapter [label="읽기 전용 API 클라이언트\ninitialize · JSON-RPC", fillcolor="#FFFFFF"];
+    config [label="뷰어 전용 selected-threads.json\n선택 ID · 표시 이름 · 필터", shape=note, fillcolor="#FFFCF2", color="#E9D49A"];
+    ui -> selection [label="선택/해제"];
+    selection -> config [label="뷰어 정보만 저장"];
+    selection -> adapter [label="선택 ID로 조회"];
+    adapter -> ui [label="세션/상태 반환", constraint=false];
+  }
+
+  subgraph cluster_codex {
+    label="Codex 측 (기존 실행 중)"; labelloc=t; fontsize=15; fontname="Noto Sans CJK KR"; fontcolor="#225A3D"; style="rounded,filled"; bgcolor="#ECF8F0"; color="#B6DAC0"; penwidth=1.5;
+    daemon [label="Codex App Server Daemon\n0.167.0 · Windows 로컬 소켓", fillcolor="#FFFFFF"];
+    threads [label="데몬이 관리하는 세션\nloaded / stored · 상태 이벤트", fillcolor="#FFFFFF"];
+    db [label="Codex 내부 저장소\nDB · rollout · 설정 · 메모리", shape=cylinder, fillcolor="#F9FAFB", color="#ACB9C5"];
+    daemon -> threads [label="내부 관리"];
+    daemon -> db [style=dotted, label="Codex 내부 동작", color="#8C9BAC"];
+  }
+
+  adapter -> daemon [label="기존 UDS / WebSocket\nthread/loaded/list, thread/read", color="#1670AE", penwidth=2.0];
+  guard [label="보호 경계\nCodex 파일 직접 수정 금지\n세션 시작·중단·재개 금지", shape=note, fillcolor="#FFF2F0", color="#D9A19B", fontcolor="#953D32"];
+  guard -> db [style=dashed, arrowhead=tee, label="직접 접근/수정 금지", color="#C66A61", constraint=false];
+}
