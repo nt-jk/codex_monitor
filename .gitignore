@@ -1,0 +1,10 @@
+# Rust / Cargo build output (including nested crates)
+target/
+
+# rustfmt backup files
+**/*.rs.bk
+
+# Windows / MSVC debug artifacts
+*.pdb
+
+# Keep Cargo.lock tracked for this application.
