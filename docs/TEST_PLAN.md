@@ -107,3 +107,11 @@ cargo build --release --locked
 - Esc: 상세가 펼쳐져 있으면 접기만 하고, 없으면 선택 화면 복귀.
 - 선택 화면에서만 f로 기간 변경. q 종료 후 저장된 대상 유지.
 - 한국어/영어 화면별 안내 확인. 최신 PTY 검증 범위는 CURRENT_IMPLEMENTATION.md 참고.
+
+## Context 기본 열 및 선택 체크 표시
+
+- 양 언어에서 기본 열 순서는 대상/상태/제목/Context/갱신이다. 상세를 펼치지 않아도 Context를 표시하고 세션은 한 줄을 유지한다.
+- 선택된 항목과 안내는 `[✓]`, 미선택은 `[ ]`. Space/Tab/Enter/Esc의 기존 의미를 유지한다.
+- 주간 막대 10칸, Context 막대 7칸. 0/100% 및 Context 초록/노랑/빨강 경계를 확인한다.
+- TestBackend 폭 118/100/80/60/50/32에서 Context 축약 및 우측 갱신 시각/펼침 기호 보존을 확인한다. 원본 수치가 없으면 0%로 만들지 않는다.
+- opt-in `real_readonly_context_snapshots`는 상세 ID 없이 여러 Loaded ID를 한 번에 worker로 전달하고 기존 데몬/세션 기록에서 수치를 확인한다. 실제 데몬을 종료하거나 재시작하지 않는다.

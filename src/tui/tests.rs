@@ -41,7 +41,6 @@ impl Harness {
             .send(Query {
                 candidates,
                 selected: vec!["mock-selected".into()],
-                detail: None,
             })
             .unwrap();
         self.updates
@@ -561,7 +560,7 @@ fn received_context_displays_capacity_and_last_request_separately() {
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect::<String>();
-            for expected in ["256K)", "1234", "56", "% left"] {
+            for expected in ["256K", "1234", "56", "% left"] {
                 assert!(text.contains(expected));
             }
             assert!(!text.contains(lang.text(Text::TokenNotReceived)));
@@ -623,17 +622,17 @@ fn real_readonly_context_snapshots() {
     let (commands, receiver) = mpsc::channel();
     let (sender, results) = mpsc::channel();
     let worker = thread::spawn(move || worker(socket, receiver, sender));
+    commands
+        .send(Query {
+            candidates: false,
+            selected: ids.clone(),
+        })
+        .unwrap();
+    let update = results.recv_timeout(WAIT).unwrap();
+    assert!(update.error.is_none());
+    assert_eq!(update.rows.len(), ids.len());
     let mut count = 0;
     for id in ids {
-        commands
-            .send(Query {
-                candidates: false,
-                selected: vec![id.clone()],
-                detail: Some(id.clone()),
-            })
-            .unwrap();
-        let update = results.recv_timeout(WAIT).unwrap();
-        assert!(update.error.is_none());
         if let Some(snapshot) = update.token_usage.get(&id) {
             assert_eq!(snapshot.source, TokenUsageSource::SessionLog);
             println!(
@@ -653,24 +652,126 @@ fn real_readonly_context_snapshots() {
 }
 
 #[test]
-fn context_gauge_keeps_requested_summary_and_remaining_bar_on_narrow_screens() {
-    let detail = " (306K used / 760K)";
-    for width in [118, 80, 50, 32] {
-        let lines = context_gauge("Context window:", 61, detail, width);
-        assert!(lines.iter().all(|line| line.width() <= width));
-        let text = lines
-            .iter()
-            .map(|line| {
-                line.spans
-                    .iter()
-                    .map(|span| span.content.as_ref())
-                    .collect::<String>()
-            })
-            .collect::<String>();
-        let text = text.replace(' ', "");
-        assert!(text.contains("61%left(306Kused/760K)"));
-        if width >= 80 {
-            assert!(text.contains("[████████████░░░░░░░░]"));
-        }
+fn context_header_is_between_title_and_updated_in_both_languages() {
+    for lang in [Language::Kor, Language::Eng] {
+        let header = summary_line(
+            lang.text(Text::Target),
+            lang.text(Text::Status),
+            lang.text(Text::Title),
+            Line::raw(fit("Context", context_column_width(118))),
+            (lang.text(Text::Checked), " "),
+            118,
+            Style::default(),
+        )
+        .to_string();
+        assert!(header.find(lang.text(Text::Title)).unwrap() < header.find("Context").unwrap());
+        assert!(header.find("Context").unwrap() < header.find(lang.text(Text::Checked)).unwrap());
     }
+}
+
+#[test]
+fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
+    use crate::usage::{ThreadTokenUsage, TokenUsageBreakdown};
+    let mut observation = TokenUsageObservation {
+        usage: ThreadTokenUsage {
+            model_context_window: Some(760000),
+            last: TokenUsageBreakdown {
+                input_tokens: 305790,
+                output_tokens: 83,
+                total_tokens: Some(305873),
+            },
+        },
+        received: Utc::now(),
+        source: TokenUsageSource::SessionLog,
+    };
+    for lang in [Language::Kor, Language::Eng] {
+        for width in [118, 100, 80, 60, 50, 32] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 2)).unwrap();
+            let row = session_row(
+                SessionDisplay {
+                    id: "hidden-thread-id",
+                    title: "Title",
+                    status: "Ready",
+                    checked: "15:13:37",
+                    detail: "hidden-detail",
+                    selected: true,
+                    expanded: false,
+                    token_usage: Some(&observation),
+                },
+                width as usize,
+                lang,
+                Style::default().fg(Color::Cyan),
+            );
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(Table::new([row], [Constraint::Min(0)]), frame.area())
+                })
+                .unwrap();
+            let cells = &terminal.backend().buffer().content[..width as usize];
+            assert!(
+                terminal.backend().buffer().content[width as usize..]
+                    .iter()
+                    .all(|cell| cell.symbol() == " ")
+            );
+            let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+            assert!(text.contains("[✓]"));
+            assert!(!text.contains("[x]"));
+            assert!(text.ends_with("15:13:37 ▶"), "width {width}: {text}");
+            assert!(!text.contains("hidden-"));
+            if width >= 60 {
+                assert!(text.contains("[████░░░]"));
+            }
+            if width >= 110 {
+                assert!(text.contains("61% left (306K used / 760K)"));
+            }
+            if width >= 80 {
+                assert!(text.contains("61% left"));
+            }
+            if width >= 50 {
+                assert!(text.contains("61%"));
+            }
+        }
+        assert!(lang.text(Text::SelectionGuide).contains("[✓]"));
+        assert!(!lang.text(Text::SelectionGuide).contains("[x]"));
+    }
+    for (total, color) in [
+        (305873, Color::Green),
+        (600000, Color::Yellow),
+        (700000, Color::Red),
+    ] {
+        observation.usage.last.total_tokens = Some(total);
+        let line = context_summary(Some(&observation), 40);
+        assert!(
+            line.spans
+                .iter()
+                .any(|span| span.content.contains('█') && span.style.fg == Some(color))
+        );
+        assert_eq!(line.width(), 40);
+    }
+    assert_eq!(context_summary(None, 40).to_string().trim(), "—");
+    observation.usage.last.total_tokens = None;
+    assert_eq!(
+        context_summary(Some(&observation), 40).to_string().trim(),
+        "760K"
+    );
+}
+
+#[test]
+fn weekly_uses_ten_cells_and_requested_label_in_both_languages() {
+    let now = DateTime::from_timestamp(1794990000, 0).unwrap();
+    let update = RateLimitUpdate {
+        result: Ok(serde_json::from_value(quota_fixture(11, 1794997718)).unwrap()),
+        checked: now,
+    };
+    for lang in [Language::Kor, Language::Eng] {
+        assert_eq!(
+            weekly_lines(Some(&update), lang, now)[0],
+            format!(
+                "{} | codex: [█████████░] 89% left (resets 7:28 PM on 18 Nov)",
+                lang.text(Text::Weekly)
+            )
+        );
+    }
+    assert_eq!(remaining_bar(0, 10), "[░░░░░░░░░░]");
+    assert_eq!(remaining_bar(100, 10), "[██████████]");
 }

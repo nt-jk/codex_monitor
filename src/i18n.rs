@@ -33,8 +33,8 @@ impl Language {
             Text::Empty => ("표시할 세션이 없습니다", "No threads in this view"),
             Text::Threads => ("세션", "Threads"),
             Text::SelectionGuide => (
-                "[ ] 제외  [x] 대상 | Space 선택  Tab 모니터  Enter 상세 ▶/▼",
-                "[ ] excluded  [x] monitored | Space: select  Tab: monitor  Enter: details ▶/▼",
+                "[ ] 제외  [✓] 대상 | Space 선택  Tab 모니터  Enter 상세 ▶/▼",
+                "[ ] excluded  [✓] monitored | Space: select  Tab: monitor  Enter: details ▶/▼",
             ),
             Text::MonitorGuide => (
                 "선택한 세션만 표시합니다. Enter 상세 ▶/▼  Tab 대상 변경",
@@ -87,7 +87,7 @@ impl Language {
             ),
             Text::Partial => ("일부 세션 정보 조회 실패", "Partial metadata read failure"),
             Text::LogFailed => ("로그 저장 중지", "LOGGING DISABLED"),
-            Text::Weekly => ("주간 한도(계정공유)", "Weekly (shared account)"),
+            Text::Weekly => ("주간 한도", "Weekly limit"),
             Text::Remaining => ("남음", "remaining"),
             Text::Resets => ("초기화", "resets"),
             Text::NotProvided => ("미제공", "not provided"),

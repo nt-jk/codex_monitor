@@ -3,7 +3,6 @@ setlocal
 
 if not "%~2"=="" goto usage
 if "%~1"=="" goto run
-if /i "%~1"=="build" goto run
 if /i "%~1"=="full" goto run
 if /i "%~1"=="clean" goto run
 if /i "%~1"=="--help" goto help
@@ -18,7 +17,6 @@ echo   (none)  Build release in parallel using the CPU count and Cargo.lock.
 echo   full    Run cargo clean, preserve data/logs, then build release.
 echo   clean   Clean only this app's release artifacts; keep dependencies.
 echo   --help  Show this help.
-echo   build   Alias for the default build.
 exit /b 0
 
 :run
