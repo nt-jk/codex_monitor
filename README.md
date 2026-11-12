@@ -12,6 +12,19 @@ cargo build --release --locked
 
 명령 없이 실행해도 TUI가 열립니다. 방향키로 이동하고 `Space`로 선택, `Enter`로 선택 세션 모니터, `Esc`로 선택 화면, `f`로 날짜 필터, `r`로 새로고침, `q`로 종료합니다. 모니터 화면의 `Space`는 해당 세션을 선택 해제합니다. 선택 화면은 Loaded 목록을 사용하며, 모니터 화면에서는 선택한 ID만 조회합니다.
 
+기본 표시 언어는 **한국어**입니다. 영어는 `--lang=eng`, 한국어 명시는 `--lang=kor`를 사용합니다. 전역 옵션이므로 하위 명령 앞뒤 모두 사용할 수 있습니다.
+
+```powershell
+.\target\release\codex-session-probe.exe
+.\target\release\codex-session-probe.exe --lang=eng
+.\target\release\codex-session-probe.exe list --lang=eng --scope loaded
+.\target\release\codex-session-probe.exe --lang=eng --help
+```
+
+언어는 실행 옵션으로만 적용하며 선택 JSON에 저장하지 않습니다. 화면/목록/도움말을 번역하고 공식 Status 이름(Working/Ready 등), JSON 필드·값, 진단 로그는 유지합니다. 데몬/OS/내부 오류 상세와 Clap 파서의 오류 메시지 등 기술 원문은 영어가 남을 수 있습니다. 추가 언어는 `src/i18n.rs`의 `Language`와 문구 목록을 확장합니다.
+
+상태 열은 굵은 글씨와 색으로 구분합니다: Working 초록, Ready 청록, Needs input 노랑, Error 빨강, Inactive 회색, 조회 불가 밝은 빨강, 갱신 지연 밝은 자홍, 알 수 없는 상태 밝은 파랑. 제목과 상세 정보는 기본 글자색을 유지합니다. 실제 색감은 터미널 팔레트에 따라 달라질 수 있습니다.
+
 뷰어가 저장하는 파일은 모두 **실행 파일이 있는 폴더의 하위 폴더**에 둡니다. 선택 ID·별칭·기간 필터는 `data\selected-threads.json`, 진단 로그는 `logs\`에 저장합니다. 원자적 저장에 쓰는 임시 파일도 `data\` 안에만 생성합니다. AppData/사용자 프로필의 상태 폴더/시스템 임시 폴더로 우회하지 않으며 기존 AppData 파일을 자동으로 읽거나 이관·삭제하지 않습니다. 지원 버전은 공식 소스를 대조한 `0.167.0`, `0.167.1`입니다. 상세 구현·API 경계·실행 결과·미검증 항목은 [현재 구현 기록](docs/CURRENT_IMPLEMENTATION.md)을 참고하세요.
 
 ```text

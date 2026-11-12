@@ -1,0 +1,131 @@
+//! Add future languages here; wire values, JSON and diagnostic events stay stable.
+use crate::model::{Range, Thread};
+use clap::ValueEnum;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum Language {
+    #[default]
+    Kor,
+    Eng,
+}
+impl Language {
+    pub fn text(self, key: Text) -> &'static str {
+        let (ko, en) = match key {
+            Text::About => (
+                "선택한 Codex 세션의 상태를 읽기 전용으로 모니터링합니다.",
+                "Read-only monitor for selected Codex sessions.",
+            ),
+            Text::Select => ("로드된 세션 선택", "Select loaded threads"),
+            Text::Monitor => ("모니터", "Monitor"),
+            Text::Selected => ("선택", "selected"),
+            Text::Outside => ("화면 밖 선택", "outside view"),
+            Text::Refreshing => ("갱신 중", "refreshing"),
+            Text::Missing => ("정보 조회 불가", "Metadata unavailable"),
+            Text::Unavailable => ("조회 불가", "Unavailable"),
+            Text::Stale => ("갱신 지연", "Stale"),
+            Text::Never => ("미확인", "never"),
+            Text::Status => ("상태", "Status"),
+            Text::Title => ("제목", "Title"),
+            Text::Id => ("Thread ID", "Thread ID"),
+            Text::Checked => ("확인 시각", "Checked"),
+            Text::Detail => ("상세", "Detail"),
+            Text::Empty => ("표시할 세션이 없습니다", "No threads in this view"),
+            Text::Threads => ("세션", "Threads"),
+            Text::Keys => (
+                "↑/↓ 이동  Space 선택  Enter 모니터  Esc 선택 화면  f 기간  r 갱신  q 종료",
+                "Up/Down: move  Space: select  Enter: monitor  Esc: selection  f: date filter  r: refresh  q: quit",
+            ),
+            Text::Autosave => (
+                "선택 변경 사항은 자동 저장됩니다.",
+                "Selection changes are saved automatically.",
+            ),
+            Text::Polling => (
+                "조회 완료 후 5초 간격 갱신. Loaded는 터미널 창 목록이 아닙니다.",
+                "Read-only metadata polling every 5s. Loaded threads are not terminal windows.",
+            ),
+            Text::Logs => ("로그: 실행 파일 폴더/logs", "Logs: executable folder/logs"),
+            Text::SaveFailed => ("저장 실패 (메모리에만 유지)", "SAVE FAILED (memory only)"),
+            Text::LoadFailed => ("선택 파일을 읽을 수 없습니다", "Cannot load selection file"),
+            Text::Terminal => (
+                "TUI는 대화형 터미널이 필요합니다. 비대화형 환경에서는 info 또는 list를 사용하세요.",
+                "TUI needs an interactive terminal; use info or list for noninteractive output",
+            ),
+            Text::Endpoint => ("연결 주소", "Endpoint"),
+            Text::Connected => (
+                "연결됨. 세션 목록은 요청하지 않았습니다.",
+                "Connected. No session list requested.",
+            ),
+            Text::Count => ("개 세션", "session(s)"),
+            Text::Scope => ("범위", "scope"),
+            Text::Range => ("기간", "range"),
+            Text::Timezone => ("시간대", "timezone"),
+            Text::UnknownDate => ("날짜 미상", "Unknown date"),
+            Text::StoredEmpty => (
+                "Stored 결과가 비어 있습니다. Loaded가 비었다는 뜻은 아니며 과거 Stored 0 vs Loaded 2 원인은 미해결입니다.",
+                "Stored result is empty. This does not imply Loaded is empty; Stored 0 vs Loaded 2 remains unresolved.",
+            ),
+            Text::Partial => ("일부 세션 정보 조회 실패", "Partial metadata read failure"),
+            Text::LogFailed => ("로그 저장 중지", "LOGGING DISABLED"),
+        };
+        match self {
+            Self::Kor => ko,
+            Self::Eng => en,
+        }
+    }
+    pub fn range(self, range: Range) -> &'static str {
+        match (self, range) {
+            (Self::Kor, Range::Today) => "오늘",
+            (Self::Kor, Range::Week) => "최근 7일",
+            (Self::Kor, Range::Month) => "최근 1개월",
+            (Self::Kor, Range::All) => "전체",
+            _ => range.label(),
+        }
+    }
+    pub fn waiting(self, thread: &Thread) -> &'static str {
+        match (self, thread.waiting_reason()) {
+            (Self::Kor, "Approval") => "승인 대기",
+            (Self::Kor, "User input") => "사용자 입력 대기",
+            (_, reason) => reason,
+        }
+    }
+    pub fn log_error(self, error: &str) -> String {
+        error.replacen("LOGGING DISABLED", self.text(Text::LogFailed), 1)
+    }
+}
+#[derive(Clone, Copy)]
+pub enum Text {
+    About,
+    Select,
+    Monitor,
+    Selected,
+    Outside,
+    Refreshing,
+    Missing,
+    Unavailable,
+    Stale,
+    Never,
+    Status,
+    Title,
+    Id,
+    Checked,
+    Detail,
+    Empty,
+    Threads,
+    Keys,
+    Autosave,
+    Polling,
+    Logs,
+    SaveFailed,
+    LoadFailed,
+    Terminal,
+    Endpoint,
+    Connected,
+    Count,
+    Scope,
+    Range,
+    Timezone,
+    UnknownDate,
+    StoredEmpty,
+    Partial,
+    LogFailed,
+}

@@ -1,5 +1,6 @@
 use crate::{
     client::Client,
+    i18n::{Language, Text},
     logging,
     model::{Status, Thread, clean, seoul},
     selection::{Selection, monitor_rows},
@@ -15,7 +16,7 @@ use ratatui::{
     Terminal,
     backend::CrosstermBackend,
     layout::{Constraint, Layout},
-    style::{Color, Style},
+    style::{Color, Modifier, Style},
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
 };
 use serde_json::json;
@@ -115,13 +116,17 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
 }
 
 pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
+    run_with_language(socket, path, Language::default())
+}
+
+pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Result<()> {
     anyhow::ensure!(
         io::stdout().is_terminal() && io::stdin().is_terminal(),
-        "TUI needs an interactive terminal; use info or list for noninteractive output"
+        lang.text(Text::Terminal)
     );
     // Invalid JSON stops before terminal setup and before any save is possible.
-    let mut selection =
-        Selection::load(&path).with_context(|| format!("Cannot load {}", path.display()))?;
+    let mut selection = Selection::load(&path)
+        .with_context(|| format!("{}: {}", lang.text(Text::LoadFailed), path.display()))?;
     logging::event(
         "selection_loaded",
         json!({"count":selection.selected_threads.len(),"filter":selection.list_filter.label()}),
@@ -212,28 +217,148 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
             .filter(|s| !candidates.iter().any(|id| **id == s.thread_id))
             .count();
         terminal.draw(|frame| {
-            let areas = Layout::vertical([Constraint::Length(3), Constraint::Min(2), Constraint::Length(5)]).split(frame.area());
-            let heading = format!("Codex Session Monitor | {} | {} | selected {} | outside view {}{}", if monitor {"Monitor"} else {"Select loaded threads"}, selection.list_filter.label(), selection.selected_threads.len(), outside, if busy {" | refreshing"} else {""});
-            frame.render_widget(Paragraph::new(heading).block(Block::default().borders(Borders::ALL)), areas[0]);
-            let display: Vec<_> = if monitor {monitor_rows(&selection,&threads).into_iter().map(|(s,t)| (s.thread_id.as_str(), s.label.as_str(), t)).collect()}
-                else {candidates.iter().map(|id| {let t = threads.get(*id); (id.as_str(),t.map(|t| t.title()).unwrap_or("Metadata unavailable"),t)}).collect()};
-            let rows = display.into_iter().map(|(id,title,thread)| {
+            let areas = Layout::vertical([
+                Constraint::Length(3),
+                Constraint::Min(2),
+                Constraint::Length(5),
+            ])
+            .split(frame.area());
+            let heading = format!(
+                "Codex Session Monitor | {} | {} | {} {} | {} {}{}",
+                lang.text(if monitor { Text::Monitor } else { Text::Select }),
+                lang.range(selection.list_filter),
+                lang.text(Text::Selected),
+                selection.selected_threads.len(),
+                lang.text(Text::Outside),
+                outside,
+                if busy {
+                    format!(" | {}", lang.text(Text::Refreshing))
+                } else {
+                    String::new()
+                }
+            );
+            frame.render_widget(
+                Paragraph::new(heading).block(Block::default().borders(Borders::ALL)),
+                areas[0],
+            );
+            let display: Vec<_> = if monitor {
+                monitor_rows(&selection, &threads)
+                    .into_iter()
+                    .map(|(s, t)| (s.thread_id.as_str(), s.label.as_str(), t))
+                    .collect()
+            } else {
+                candidates
+                    .iter()
+                    .map(|id| {
+                        let t = threads.get(*id);
+                        (
+                            id.as_str(),
+                            t.map(|t| t.title()).unwrap_or(lang.text(Text::Missing)),
+                            t,
+                        )
+                    })
+                    .collect()
+            };
+            let rows = display.into_iter().map(|(id, title, thread)| {
                 let observation = observations.get(id);
-                let stale = observation.and_then(|o| o.checked).is_none_or(|time| (now-time).num_seconds() > 15);
-                let error = connection_error.as_deref().or_else(|| observation.and_then(|o| o.error.as_deref()));
-                let status = if error.is_some() {"Unavailable"} else if stale {"Stale"} else {thread.map(|t| t.label()).unwrap_or("Unavailable")};
-                let checked = observation.and_then(|o| o.checked).map(|d| d.with_timezone(&seoul()).format("%H:%M:%S").to_string()).unwrap_or_else(|| "never".into());
-                let detail = error.map(clean).unwrap_or_else(|| thread.map(|t| format!("{} {}",t.waiting_reason(), clean(&t.cwd))).unwrap_or_default());
-                let style = match status {"Working" => Style::default().fg(Color::Green), "Needs input" => Style::default().fg(Color::Yellow), "Error" | "Unavailable" | "Stale" => Style::default().fg(Color::Red), _ => Style::default()};
-                Row::new(vec![Cell::from(if selection.has(id) {"[x]"} else {"[ ]"}), Cell::from(status), Cell::from(clean(title)), Cell::from(clean(id)), Cell::from(checked), Cell::from(detail)]).style(style)
+                let stale = observation
+                    .and_then(|o| o.checked)
+                    .is_none_or(|time| (now - time).num_seconds() > 15);
+                let error = connection_error
+                    .as_deref()
+                    .or_else(|| observation.and_then(|o| o.error.as_deref()));
+                let status = if error.is_some() {
+                    "Unavailable"
+                } else if stale {
+                    "Stale"
+                } else {
+                    thread.map(|t| t.label()).unwrap_or("Unavailable")
+                };
+                let checked = observation
+                    .and_then(|o| o.checked)
+                    .map(|d| d.with_timezone(&seoul()).format("%H:%M:%S").to_string())
+                    .unwrap_or_else(|| lang.text(Text::Never).into());
+                let detail = error.map(clean).unwrap_or_else(|| {
+                    thread
+                        .map(|t| format!("{} {}", lang.waiting(t), clean(&t.cwd)))
+                        .unwrap_or_default()
+                });
+                let style = match status {
+                    "Working" => Style::default().fg(Color::Green),
+                    "Ready" => Style::default().fg(Color::Cyan),
+                    "Needs input" => Style::default().fg(Color::Yellow),
+                    "Error" => Style::default().fg(Color::Red),
+                    "Inactive" => Style::default().fg(Color::Gray),
+                    "Unavailable" => Style::default().fg(Color::LightRed),
+                    "Stale" => Style::default().fg(Color::LightMagenta),
+                    _ => Style::default().fg(Color::LightBlue),
+                }
+                .add_modifier(Modifier::BOLD);
+                Row::new(vec![
+                    Cell::from(if selection.has(id) { "[x]" } else { "[ ]" }),
+                    Cell::from(match status {
+                        "Unavailable" => lang.text(Text::Unavailable),
+                        "Stale" => lang.text(Text::Stale),
+                        _ => status,
+                    })
+                    .style(style),
+                    Cell::from(clean(title)),
+                    Cell::from(clean(id)),
+                    Cell::from(checked),
+                    Cell::from(detail),
+                ])
             });
-            let table = Table::new(rows, [Constraint::Length(3),Constraint::Length(12),Constraint::Percentage(28),Constraint::Length(36),Constraint::Length(8),Constraint::Min(10)])
-                .header(Row::new(["", "Status", "Title", "Thread ID", "Checked", "Detail"]).style(Style::default().fg(Color::Cyan)))
-                .block(Block::default().borders(Borders::ALL).title(if count == 0 {"No threads in this view"} else {"Threads"}))
-                .row_highlight_style(Style::default().bg(Color::DarkGray));
+            let table = Table::new(
+                rows,
+                [
+                    Constraint::Length(3),
+                    Constraint::Length(12),
+                    Constraint::Percentage(28),
+                    Constraint::Length(36),
+                    Constraint::Length(8),
+                    Constraint::Min(10),
+                ],
+            )
+            .header(
+                Row::new([
+                    "",
+                    lang.text(Text::Status),
+                    lang.text(Text::Title),
+                    lang.text(Text::Id),
+                    lang.text(Text::Checked),
+                    lang.text(Text::Detail),
+                ])
+                .style(Style::default().fg(Color::Cyan)),
+            )
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(lang.text(if count == 0 {
+                        Text::Empty
+                    } else {
+                        Text::Threads
+                    })),
+            )
+            .row_highlight_style(Style::default().bg(Color::DarkGray));
             frame.render_stateful_widget(table, areas[1], &mut table_state);
-            let footer = format!("Up/Down: move  Space: select  Enter: monitor  Esc: selection  f: date filter  r: refresh  q: quit\n{}\n{}", save_error.as_deref().unwrap_or("Selection changes are saved automatically."), clean(connection_error.as_deref().unwrap_or("Read-only metadata polling every 5s. Loaded threads are not terminal windows.")));
-            let footer = format!("{footer}\n{}", clean(logging::error().as_deref().unwrap_or("Logs: executable folder/logs")));
+            let footer = format!(
+                "{}\n{}\n{}",
+                lang.text(Text::Keys),
+                save_error.as_deref().unwrap_or(lang.text(Text::Autosave)),
+                clean(
+                    connection_error
+                        .as_deref()
+                        .unwrap_or(lang.text(Text::Polling))
+                )
+            );
+            let footer = format!(
+                "{footer}\n{}",
+                clean(
+                    &logging::error()
+                        .map(|e| lang.log_error(&e))
+                        .unwrap_or_else(|| lang.text(Text::Logs).into())
+                )
+            );
             frame.render_widget(Paragraph::new(footer), areas[2]);
         })?;
         if event::poll(Duration::from_millis(100))?
@@ -306,7 +431,7 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
                 );
                 save_error = result
                     .err()
-                    .map(|e| format!("SAVE FAILED (memory only): {e:#}"));
+                    .map(|e| format!("{}: {e:#}", lang.text(Text::SaveFailed)));
             }
         }
     }

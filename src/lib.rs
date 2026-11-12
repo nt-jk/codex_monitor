@@ -1,4 +1,5 @@
 pub mod client;
+pub mod i18n;
 pub mod logging;
 pub mod model;
 pub mod selection;
