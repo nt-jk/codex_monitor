@@ -32,6 +32,7 @@ impl Default for Selection {
 }
 impl Selection {
     pub fn load(path: &Path) -> Result<Self> {
+        crate::storage::validate_path(path)?;
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
@@ -73,8 +74,9 @@ impl Selection {
             .collect()
     }
     pub fn save(&self, path: &Path) -> Result<()> {
+        crate::storage::validate_path(path)?;
         let parent = path.parent().context("Selection path has no parent")?;
-        prepare_directory(parent)?;
+        crate::storage::prepare_directory(parent)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer_pretty(&mut temp, self)?;
         temp.write_all(b"\n")?;
@@ -87,63 +89,7 @@ impl Selection {
 }
 
 pub fn state_path() -> Result<PathBuf> {
-    let base = if cfg!(windows) {
-        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
-    } else {
-        std::env::var_os("XDG_STATE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state")))
-    };
-    let path = base
-        .context("Cannot locate current user's application data directory")?
-        .join("CodexSessionMonitor")
-        .join("selected-threads.json");
-    // Resolve existing ancestors before comparison so a redirected app-data path
-    // cannot accidentally put viewer writes under Codex's own storage.
-    let resolved = resolve_existing(&path)?;
-    let mut forbidden = Vec::new();
-    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        forbidden.push(PathBuf::from(home).join(".codex"));
-    }
-    if let Some(home) = std::env::var_os("CODEX_HOME") {
-        forbidden.push(PathBuf::from(home));
-    }
-    for dir in forbidden {
-        let dir = resolve_existing(&dir)?;
-        let target = resolved.to_string_lossy().replace('\\', "/").to_lowercase();
-        let root = dir
-            .to_string_lossy()
-            .replace('\\', "/")
-            .trim_end_matches('/')
-            .to_lowercase();
-        ensure!(
-            target != root && !target.starts_with(&(root + "/")),
-            "Viewer selection storage cannot be inside CODEX_HOME"
-        );
-    }
-    Ok(path)
-}
-fn resolve_existing(path: &Path) -> Result<PathBuf> {
-    if path.exists() {
-        return Ok(path.canonicalize()?);
-    }
-    let parent = path.parent().context("No existing path ancestor")?;
-    Ok(resolve_existing(parent)?.join(path.file_name().context("Path has no filename")?))
-}
-fn prepare_directory(path: &Path) -> Result<()> {
-    fs::create_dir_all(path)?;
-    ensure!(
-        !fs::symlink_metadata(path)?.file_type().is_symlink(),
-        "Selection directory must not be a symlink"
-    );
-    #[cfg(windows)]
-    crate::windows::private_directory(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
+    Ok(crate::storage::directory("data")?.join("selected-threads.json"))
 }
 
 // Monitor rows come from explicit saved selections, never from discovered IDs.
@@ -181,7 +127,7 @@ mod tests {
             assert_eq!(rows[1].0.thread_id, "chosen-b");
             assert!(rows[1].1.is_none());
         }
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::storage::test_dir();
         let path = dir.path().join("state/selected-threads.json");
         state.save(&path).unwrap();
         state.save(&path).unwrap();
@@ -192,7 +138,7 @@ mod tests {
     }
     #[test]
     fn corrupt_json_and_unknown_schema_remain_untouched() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::storage::test_dir();
         let path = dir.path().join("selected.json");
         for data in [
             "{bad",

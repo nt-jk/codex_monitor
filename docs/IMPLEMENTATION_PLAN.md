@@ -29,7 +29,7 @@
 - `ratatui` + `crossterm` 우선 검토 (공식 TUI에 사용).
 - 키 제안: `↑/↓` 목록 이동, `Space` 선택/해제, `Enter` 모니터, `Esc` 이전, `q` 종료.
 - `SelectedThreads`는 `HashSet<ThreadId>` 기반으로 설계. 표시 필터와 독립.
-- 뷰어 자체 `selected-threads.json`을 load/save. 잘못된 JSON에서는 읽기 오류를 표시하고 사용자 데이터를 묵살·덮어쓰지 않는다.
+- 실행 파일 옆 `data/selected-threads.json`을 load/save. 로그는 같은 실행 파일 옆 `logs/`에 저장. AppData/시스템 임시 폴더 폴백과 ACL 변경 없음. 잘못된 JSON에서는 읽기 오류를 표시하고 사용자 데이터를 묵살·덮어쓰지 않는다.
 - 데몬 연결 실패 시 목록이 없어도 뷰어가 크래시하지 않는다.
 
 **완료**: 사용자가 선택한 2개만 모니터에 표시; 재실행 후 정확히 복원; 새 세션은 자동 선택되지 않음.

@@ -1,5 +1,32 @@
 # 검증 계획 (Windows / Codex daemon 0.167.0)
 
+## 연결 단절/복구 모의 테스트 (2026-11-12)
+
+`cargo test --locked tui::tests -- --nocapture`로 실행한다. `src/tui/tests.rs`는 실제 TUI의 백그라운드 worker와 `Client::connect`를 그대로 사용하되, `target/portable-tests/<임의값>/mock.sock`에 테스트 전용 UDS/WebSocket 서버를 연다. 기본 소켓 탐색은 사용하지 않으며 실제 Codex 데몬과 연결·중단·재시작하지 않는다. Windows에서는 실제 클라이언트의 상대 사용자/비관리자 토큰 검증도 통과해야 한다.
+
+| 모의 조건 | 검증 결과 |
+|---|---|
+| 최초 접속 시 소켓 없음 → 테스트 서버 시작 | 오류 업데이트 후 다음 조회 성공 |
+| Loaded 목록 조회 중 WebSocket Close | 전체 조회 오류 후 새 initialize/initialized 및 목록/상태 재조회 성공 |
+| 선택 스레드 조회 중 WebSocket Close | 해당 행 오류 후 재접속, Working → Ready 수신 |
+| Close 프레임 없이 소켓 종료 | 해당 행 오류 후 재접속, Working → Ready 수신 |
+| 응답을 보내지 않고 연결 유지 | 운영 코드의 5초 읽기 타임아웃 후 재접속, Working → Ready 수신 |
+
+모든 서버 요청을 예상 메서드와 대조하고 `thread/read`의 `threadId`/`includeTurns:false`를 검사한다. 모니터 모드 복구는 후보 목록 조회를 하지 않는지도 확인한다. 오류를 빈 성공/이전 Working 상태로 바꾸지 않고 worker가 다음 조회를 처리하는지 확인한다. 테스트는 UI 루프 대신 조회 채널로 다음 폴링을 주입하므로 자동 폴링의 실제 5초 간격 및 화면 렌더링까지 시험한 것은 아니다.
+
+## 진단 로그 회귀 기준 (2026-11-12)
+
+- 전체 저장 정책: EXE 옆 `data/selected-threads.json`과 `logs/`만 사용. 실행 파일 복사본을 다른 CWD에서 실행하고 가짜 AppData/로밍/CODEX_HOME에 파일이 생성되지 않으며 이전 선택 JSON도 읽거나 덮어쓰지 않는지 통합 테스트.
+- 선택 JSON의 임시 파일은 `data/` 안에서 생성/교체하며 폴더 권한 변경 코드 없음. 테스트 자체의 임시 폴더도 `target/portable-tests/` 사용.
+
+- 실행 파일 옆 `logs/` 기준 저장, 작업 폴더 독립성 확인.
+- 작은 제한값으로 회전·최근 5개 보존·JSONL 유효성·다른 파일 보존 검사.
+- `logs` 자리에 파일이 존재하는 실패 조건에서 우회 저장 없이 원래 파일 보존.
+- 오류 요약에 오류 원문을 포함하지 않는지 확인.
+- 기존 상태/선택/API 허용 목록 테스트와 fmt/Clippy/릴리스 빌드 유지.
+- 실제 데몬을 중단하지 않고 존재하지 않는 테스트 소켓으로 연결 실패 로그 확인.
+- 실제 TUI footer 표시, panic, 디스크 가득 참 및 장시간 동시 실행은 별도 실사용 확인 대상.
+
 ## 현재 확인 수준
 
 | 확인 항목 | 상태 |

@@ -1,4 +1,47 @@
-# 현재 구현 — 2026-11-11
+# 현재 구현 — 2026-11-12
+
+## 2026-11-12 연결 복구 모의 테스트
+
+- `src/tui/tests.rs`에 실제 백그라운드 worker + 실제 UDS/WebSocket 클라이언트를 사용하는 테스트 5개 추가. 가짜 endpoint와 합성 Thread ID만 사용하며 실제 데몬을 조회/종료/재시작하지 않음. 운영 코드의 API 요청 필드/복구 동작 변경 없음(`cfg(test)` 모듈 연결만 추가).
+- 접속 불가 후 서버 시작, 목록 조회 중 Close, 선택 스레드 조회 중 Close, 갑작스러운 소켓 종료, 실제 5초 읽기 타임아웃 후 다음 조회에서 새 핸드셰이크와 정상 상태 수신을 모두 확인. 오류를 빈 성공이나 과거 Working으로 반환하지 않으며 복구 시 Ready를 수신. 모니터 모드에서는 선택 ID만 조회.
+- `cargo test --locked tui::tests -- --nocapture`: 5개 통과, 약 5초. 폴링은 worker 입력 채널로 주입하므로 화면 렌더링/자동 갱신 스케줄까지 포함한 단절 재현은 아님. 실제 데몬 재시작/실제 네트워크 단절 시험은 수행하지 않음.
+- 전체 회귀: `cargo test --locked` 단위 18개·통합 2개 통과, 실패 0개. fmt/Clippy/릴리스 빌드도 통과.
+- 아래 이전 검증 기록의 연결 단절/복구 미검증 표기는 이 모의 시험 범위에서 대체한다.
+
+## 2026-11-12 최신 빌드 및 실제 TUI 회귀 검증
+
+- `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked`: 통과.
+- `cargo test --locked`: 단위 테스트 13개, 통합 테스트 2개(자식 실행용 헬퍼 포함) 통과, 실패 0개.
+- 새 릴리스 EXE로 실제 데몬 `0.167.1`의 `info` 정상 응답. `list --scope loaded --json` 2개 수신(해당 조회 시 active 1개/idle 1개), `list --scope stored --range today --json` DB-only 3개 수신. 과거 `Stored 0 vs Loaded 2` 원인 해결을 의미하지 않음.
+- 릴리스 EXE 복사본을 무시 대상 `target/verification-<임의값>/`에서 PTY로 실행해 실제 TUI 키 입력 검증. 두 세션 선택 → Enter 모니터에 두 행 표시 → 날짜 필터 Today/7d/1mo 전환에도 선택 유지 → q 종료 → 재실행 시 선택 2개/1mo 복원 → 모니터에서 Space로 1개 해제 → Esc로 선택 화면 복귀 → r 새로고침 → q 정상 종료 확인. Working/Ready 표시와 폴링 갱신을 관측.
+- JSON 저장 결과/재실행 복원/임시 파일 잔류 없음, JSONL의 실행·연결·조회·상태·선택·저장·화면·수동 갱신·종료 이벤트 확인. `logs` 자리에 일반 파일을 둔 릴리스 EXE는 `LOGGING DISABLED`를 stderr에 표시하고 기존 파일을 보존. 존재하지 않는 소켓은 오류 종료.
+- 두 TUI 종료 후 실제 데몬의 `info` 정상 응답을 재확인. 데몬 중단·재시작·변경 API 호출 없음. 테스트용 선택은 격리된 EXE 복사본 옆에만 저장.
+- 이번에 PTY 실행이 가능해 위 키 입력 시나리오는 검증 완료. 아래 과거 기록의 TUI 미검증 표기는 이 결과로 해당 범위에서 대체한다. 장시간 실행·실제 연결 단절/복구·디스크 가득 참·panic·내부 파일 감사는 미검증이며, Needs input/Error/Inactive는 단위 테스트 결과와 실제 관측을 구분한다.
+
+## 2026-11-12 전체 저장 경로 포터블 전환
+
+- `src/storage.rs`가 `current_exe()` 기준 `data/`, `logs/`를 결정하며 작업 폴더나 AppData 환경변수로 저장 경로를 선택하지 않는다.
+- 선택 JSON: `<EXE 폴더>/data/selected-threads.json`. 선택 ID·별칭·필터 복원 형식은 유지하며, 원자적 교체용 임시 파일도 같은 `data/` 안에 생성한다. 파일이 없으면 빈 선택으로 시작한다. 기존 AppData 데이터는 자동으로 읽거나 이관·삭제하지 않는다.
+- 로그: `<EXE 폴더>/logs/`. 다른 쓰기 경로·시스템 임시 폴더·Windows 이벤트 로그 폴백 없음. `info`/`list`는 선택 JSON을 생성하지 않는다.
+- 저장 경로가 AppData 또는 Codex 저장 영역으로 해석되면 거부한다. AppData 환경변수는 금지 경로 검사에만 사용한다. 저장 폴더가 심볼릭 링크이면 거부한다. 저장 실패는 기존처럼 화면에 표시하며 선택은 메모리에 유지한다.
+- Windows 사용자 전용 DACL 재설정 함수와 관련 권한 변경 코드를 제거했다. 생성 파일/폴더는 부모의 기존 권한을 상속한다. 관리자 권한 상승·레지스트리·Windows 설정 변경 없음. 데몬 상대 사용자/비관리자 토큰 검사는 유지한다.
+- API 메서드·요청/응답 필드 변경 없음. 추가 부작용은 실행 파일 옆 `data/` 및 선택 JSON/같은 폴더의 임시 파일 생성·교체뿐이다. 이전 진단 로그 추가 항목의 선택 경로/DACL 유지 설명을 이 변경이 대체한다.
+- 회귀 테스트는 실행 파일 복사본을 다른 CWD에서 실행하고 가짜 AppData/로밍/CODEX_HOME 경로를 분리해, 로컬 선택 저장·복원과 로그 생성 및 기존 AppData JSON 무접근·무변경을 확인한다. 개발용 테스트 임시 폴더도 `target/portable-tests/` 아래에 생성한다.
+- 검증 결과: `cargo test --locked` 단위 테스트 13개와 통합 테스트 2개(자식 실행용 헬퍼 포함) 통과. `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked` 통과. 실제 데몬/API 회귀 및 실제 TUI 키 조작은 이번 변경에서 실행하지 않았다.
+
+## 2026-11-12 진단 로그 추가
+
+- `src/logging.rs`: 실행 파일 폴더 아래 `logs/`에만 JSONL 저장. 경로 검증은 현재 `src/storage.rs`를 공유한다. AppData/Temp/Windows 이벤트 로그 폴백이나 ACL·레지스트리·시스템 설정 변경 없음.
+- 파일명 `monitor-<UTC 실행시각>-<PID>-<분할번호>.jsonl`, 레코드에 UTC 시각·실행 식별자·이벤트·구조화 필드 포함. 파일당 최대 5 MiB, 최근 5개 유지. 이 이름 패턴의 일반 파일만 정리하고 다른 파일은 보존. Windows의 활성 파일은 삭제 공유를 허용하지 않으며, 잠겨 정리하지 못한 파일은 다음 실행/회전에서 재시도하므로 동시 실행·권한 문제 시 5개를 초과할 수 있음.
+- 이벤트: 실행/종료, 연결 시도/결과와 데몬 버전, API 요청 시작/완료와 메서드·요청 ID·소요 시간, API 오류 숫자 코드, 응답 ID 불일치, 메타데이터 읽기 실패, 폴링 시작/완료·건수·소요 시간, 상태 최초 관측/변경·조회 복구, 선택/화면/필터·저장 결과, 수동 갱신, panic 위치.
+- Thread ID는 기록하지만 대화 내용·제목·cwd·소켓 경로·토큰·전체 params/result·서버 오류 원문·panic 메시지는 기록하지 않음. 오류는 IO 종류/OS 코드, JSON 분류/위치 등으로 제한하므로 일부 오류는 `validation_or_api`로만 남을 수 있음. 강제 프로세스 종료·전원 손실의 마지막 기록 보장은 없음.
+- 로그 경로가 `.codex`/`CODEX_HOME` 또는 AppData 내부로 해석되면 쓰기를 거부. 초기화/회전/쓰기 실패 시 해당 실행의 로그를 중지하고 TUI 하단 및 CLI stderr에 표시하며 모니터는 계속 동작. 자동 권한 상승/우회 경로 없음.
+- 기존 `info`, `list`, `--json`, TUI 키 동작과 API 요청 필드는 유지. `--help`/`--version`은 로그 초기화 전 종료. 추가 데몬 API 없음. 로그 자체는 뷰어 폴더에 대한 파일 생성·쓰기·오래된 로그 삭제를 수행.
+- 로그 전달 방법: 실행 파일 옆 `logs/`의 최근 파일과 발생 시각·기대 동작·실제 증상을 전달. 화면 문제는 스크린샷도 첨부.
+
+로그 추가 검증: `cargo test --locked` 12개 통과(기존 10개 + 로그 2개), fmt/Clippy/릴리스 빌드 통과. 릴리스 EXE 복사본을 별도 작업 폴더에서 실행해 실행 파일 옆 저장 및 존재하지 않는 테스트 소켓의 연결 실패/종료 이벤트를 확인했다. `logs` 자리에 일반 파일을 둔 경우 기존 파일 보존 및 stderr의 `LOGGING DISABLED`를 확인했다. 실제 데몬은 조회하거나 중단하지 않았다. 실제 TUI 하단 표시·panic·디스크 가득 참·장시간 동시 실행은 미검증이다.
+
+아래는 2026-11-11 구현·검증 기록이다.
 
 이 코드는 `docs/handoff/codex_monitor_project_v3.md`를 명세로 삼아 새로 작성한 `codex-session-probe` v0.2.0이다. 이전 프로토타입의 소스나 요청 파라미터를 복구한 것이 아니다.
 
@@ -8,7 +51,8 @@
 |---|---|
 | `src/main.rs` | `info`, `list --scope loaded/stored --range today/7d/1mo/all [--json]`, `tui`; 명령 생략 시 TUI |
 | `src/client.rs` | UDS → WebSocket → initialize/initialized, 조회 허용 목록, 응답 검증, 페이지네이션 |
-| `src/windows.rs` | 커널이 반환한 소켓 상대 PID의 사용자 SID·비관리자 토큰 확인, 뷰어 저장 디렉터리의 사용자 전용 DACL |
+| `src/windows.rs` | 커널이 반환한 소켓 상대 PID의 사용자 SID·비관리자 토큰 확인 |
+| `src/storage.rs` | 실행 파일 기준 저장 경로, AppData/Codex 저장 영역 보호, 기존 폴더 권한 유지 |
 | `src/model.rs` | 상태 매핑, Asia/Seoul 달력 날짜 필터, 화면 제어문자 정리 |
 | `src/selection.rs` | 선택 ID·라벨·필터 JSON, 스키마 검증, 동기화 후 임시 파일의 원자적 교체 |
 | `src/tui.rs` | 선택 화면/모니터 화면, 백그라운드 조회, 오류·마지막 성공 시각·오래된 데이터 표시 |
@@ -17,7 +61,7 @@ TUI 후보는 Loaded 목록이다. Stored 검색은 명시적인 CLI 명령으�
 
 날짜는 `createdAt`을 사용한다. Today는 서울 자정부터 현재까지, 7d는 오늘 포함 7개 달력 날짜, 1mo는 달력상 한 달 전 자정부터 현재까지다. 월말은 해당 월의 마지막 날짜로 제한한다. All에는 날짜 제한이 없다. 목록 필터를 바꿔도 선택은 보존한다. 메타데이터 조회 실패로 날짜를 알 수 없는 후보는 오류를 보여주기 위해 남긴다.
 
-선택 JSON은 `%LOCALAPPDATA%\CodexSessionMonitor\selected-threads.json`에 저장한다. 파일이 없으면 빈 선택으로 시작하며, 사용자가 선택/필터를 변경할 때만 쓴다. 깨진 JSON, 알 수 없는 스키마, 중복 ID는 시작 오류로 처리하고 원문을 덮어쓰지 않는다. 저장 실패는 화면에 표시하고 메모리 선택을 유지한다. CODEX_HOME 또는 기본 `.codex` 아래로 저장 경로가 해석되면 거부한다. Windows 디렉터리 DACL은 현재 사용자 전용으로 설정하며 자식 파일에 상속한다.
+선택 JSON은 현재 `<EXE 폴더>/data/selected-threads.json`에 저장한다. 파일이 없으면 빈 선택으로 시작하며, 사용자가 선택/필터를 변경할 때만 쓴다. 깨진 JSON, 알 수 없는 스키마, 중복 ID는 시작 오류로 처리하고 원문을 덮어쓰지 않는다. 저장 실패는 화면에 표시하고 메모리 선택을 유지한다. AppData, CODEX_HOME 또는 기본 `.codex` 아래로 저장 경로가 해석되면 거부한다. 디렉터리 권한은 변경하지 않는다.
 
 ## 서버 요청 계약
 

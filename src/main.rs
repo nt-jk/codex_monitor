@@ -2,6 +2,7 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand, ValueEnum};
 use codex_session_probe::{
     client::{Client, default_socket},
+    logging,
     model::{Range, clean, seoul},
     selection::state_path,
     tui,
@@ -44,6 +45,22 @@ enum Scope {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    logging::init();
+    if let Some(error) = logging::error() {
+        eprintln!("{error}");
+    }
+    let result = run(args);
+    logging::event(
+        "app_exit",
+        serde_json::json!({"ok":result.is_ok(), "failure":result.as_ref().err().map(logging::failure)}),
+    );
+    if let Some(error) = logging::error() {
+        eprintln!("{error}");
+    }
+    result
+}
+
+fn run(args: Args) -> Result<()> {
     let socket = args.socket.map(Ok).unwrap_or_else(default_socket)?;
     match args.command.unwrap_or(Command::Tui) {
         Command::Tui => tui::run(socket, state_path()?),

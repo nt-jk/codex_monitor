@@ -1,6 +1,7 @@
 use crate::{
     client::Client,
-    model::{Thread, clean, seoul},
+    logging,
+    model::{Status, Thread, clean, seoul},
     selection::{Selection, monitor_rows},
 };
 use anyhow::{Context, Result};
@@ -17,6 +18,7 @@ use ratatui::{
     style::{Color, Style},
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
 };
+use serde_json::json;
 use std::{
     collections::{BTreeMap, HashSet},
     io::{self, IsTerminal},
@@ -40,6 +42,9 @@ struct Observation {
     error: Option<String>,
 }
 struct ScreenGuard;
+
+#[cfg(test)]
+mod tests;
 impl Drop for ScreenGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
@@ -50,6 +55,11 @@ impl Drop for ScreenGuard {
 fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<Update>) {
     let mut client = None;
     while let Ok(query) = commands.recv() {
+        let started = Instant::now();
+        logging::event(
+            "refresh_start",
+            json!({"candidates":query.candidates,"selected_count":query.selected.len()}),
+        );
         let operation = (|| -> Result<Update> {
             if client.is_none() {
                 client = Some(Client::connect(&path)?);
@@ -85,6 +95,7 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
                 update
             }
             Err(e) => {
+                logging::event("refresh_failed", json!({"failure":logging::failure(&e)}));
                 client = None;
                 Update {
                     loaded: None,
@@ -93,6 +104,10 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
                 }
             }
         };
+        logging::event(
+            "refresh_end",
+            json!({"elapsed_ms":started.elapsed().as_millis(),"loaded_count":update.loaded.as_ref().map(Vec::len),"read_count":update.rows.len(),"failed_count":update.rows.iter().filter(|(_,r,_)| r.is_err()).count(),"ok":update.error.is_none()}),
+        );
         if results.send(update).is_err() {
             break;
         }
@@ -107,6 +122,10 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
     // Invalid JSON stops before terminal setup and before any save is possible.
     let mut selection =
         Selection::load(&path).with_context(|| format!("Cannot load {}", path.display()))?;
+    logging::event(
+        "selection_loaded",
+        json!({"count":selection.selected_threads.len(),"filter":selection.list_filter.label()}),
+    );
     let (commands, receiver) = mpsc::channel();
     let (sender, results) = mpsc::channel();
     std::thread::spawn(move || worker(socket, receiver, sender));
@@ -115,7 +134,7 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
     let mut observations: BTreeMap<String, Observation> = BTreeMap::new();
-    let mut threads = BTreeMap::new();
+    let mut threads: BTreeMap<String, Thread> = BTreeMap::new();
     let mut loaded = HashSet::new();
     let mut monitor = false;
     let mut table_state = TableState::default().with_selected(Some(0));
@@ -142,6 +161,18 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
                 let observation = observations.entry(id.clone()).or_default();
                 match result {
                     Ok(thread) => {
+                        if threads.get(&id).is_none_or(|old| {
+                            old.label() != thread.label()
+                                || old.waiting_reason() != thread.waiting_reason()
+                                || std::mem::discriminant(&old.status)
+                                    != std::mem::discriminant(&thread.status)
+                        }) || observation.error.is_some()
+                        {
+                            logging::event(
+                                "thread_status",
+                                json!({"thread_id":id.chars().take(128).collect::<String>(),"previous":threads.get(&id).map(|t| t.label()),"status":thread.label(),"raw_type":match &thread.status {Status::NotLoaded => "notLoaded", Status::Idle => "idle", Status::SystemError => "systemError", Status::Active{..} => "active", Status::Unknown => "unknown"},"waiting":thread.waiting_reason(),"subagent":thread.is_subagent()}),
+                            );
+                        }
                         observation.checked = Some(checked);
                         observation.error = None;
                         threads.insert(id, thread);
@@ -181,7 +212,7 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
             .filter(|s| !candidates.iter().any(|id| **id == s.thread_id))
             .count();
         terminal.draw(|frame| {
-            let areas = Layout::vertical([Constraint::Length(3), Constraint::Min(2), Constraint::Length(4)]).split(frame.area());
+            let areas = Layout::vertical([Constraint::Length(3), Constraint::Min(2), Constraint::Length(5)]).split(frame.area());
             let heading = format!("Codex Session Monitor | {} | {} | selected {} | outside view {}{}", if monitor {"Monitor"} else {"Select loaded threads"}, selection.list_filter.label(), selection.selected_threads.len(), outside, if busy {" | refreshing"} else {""});
             frame.render_widget(Paragraph::new(heading).block(Block::default().borders(Borders::ALL)), areas[0]);
             let display: Vec<_> = if monitor {monitor_rows(&selection,&threads).into_iter().map(|(s,t)| (s.thread_id.as_str(), s.label.as_str(), t)).collect()}
@@ -202,6 +233,7 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
                 .row_highlight_style(Style::default().bg(Color::DarkGray));
             frame.render_stateful_widget(table, areas[1], &mut table_state);
             let footer = format!("Up/Down: move  Space: select  Enter: monitor  Esc: selection  f: date filter  r: refresh  q: quit\n{}\n{}", save_error.as_deref().unwrap_or("Selection changes are saved automatically."), clean(connection_error.as_deref().unwrap_or("Read-only metadata polling every 5s. Loaded threads are not terminal windows.")));
+            let footer = format!("{footer}\n{}", clean(logging::error().as_deref().unwrap_or("Logs: executable folder/logs")));
             frame.render_widget(Paragraph::new(footer), areas[2]);
         })?;
         if event::poll(Duration::from_millis(100))?
@@ -221,11 +253,13 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
                     (table_state.selected().unwrap_or(0) + count - 1) % count,
                 )),
                 KeyCode::Enter => {
+                    logging::event("screen", json!({"mode":"monitor"}));
                     monitor = true;
                     table_state.select(Some(0));
                     next_refresh = Instant::now();
                 }
                 KeyCode::Esc => {
+                    logging::event("screen", json!({"mode":"selection"}));
                     monitor = false;
                     table_state.select(Some(0));
                     next_refresh = Instant::now();
@@ -235,10 +269,17 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
                     table_state.select(Some(0));
                     changed = true;
                 }
-                KeyCode::Char('r') => next_refresh = Instant::now(),
+                KeyCode::Char('r') => {
+                    logging::event("manual_refresh", json!({}));
+                    next_refresh = Instant::now();
+                }
                 KeyCode::Char(' ') => {
                     if monitor {
                         if let Some(index) = table_state.selected() {
+                            logging::event(
+                                "selection_toggle",
+                                json!({"thread_id":selection.selected_threads[index].thread_id,"selected":false}),
+                            );
                             selection.selected_threads.remove(index);
                             changed = true;
                         }
@@ -248,14 +289,22 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
                         .and_then(|id| threads.get(*id))
                     {
                         selection.toggle(t);
+                        logging::event(
+                            "selection_toggle",
+                            json!({"thread_id":t.id.chars().take(128).collect::<String>(),"selected":selection.has(&t.id)}),
+                        );
                         changed = true;
                     }
                 }
                 _ => {}
             }
             if changed {
-                save_error = selection
-                    .save(&path)
+                let result = selection.save(&path);
+                logging::event(
+                    "selection_save",
+                    json!({"ok":result.is_ok(),"count":selection.selected_threads.len(),"filter":selection.list_filter.label(),"failure":result.as_ref().err().map(logging::failure)}),
+                );
+                save_error = result
                     .err()
                     .map(|e| format!("SAVE FAILED (memory only): {e:#}"));
             }

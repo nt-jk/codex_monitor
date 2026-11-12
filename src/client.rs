@@ -1,4 +1,4 @@
-use crate::model::Thread;
+use crate::{logging, model::Thread};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,6 +36,16 @@ pub struct Client<S: Read + Write = Socket> {
 
 impl Client<Socket> {
     pub fn connect(path: &std::path::Path) -> Result<Self> {
+        let start = Instant::now();
+        logging::event("connect_start", json!({}));
+        let result = Self::connect_inner(path);
+        logging::event(
+            "connect_end",
+            json!({"ok":result.is_ok(), "elapsed_ms":start.elapsed().as_millis(), "failure":result.as_ref().err().map(logging::failure)}),
+        );
+        result
+    }
+    fn connect_inner(path: &std::path::Path) -> Result<Self> {
         ensure!(path.is_absolute(), "Socket path must be absolute");
         let stream = Socket::connect(path)
             .with_context(|| format!("Cannot connect to existing daemon: {}", path.display()))?;
@@ -55,6 +65,10 @@ impl Client<Socket> {
             metadata: Value::Null,
         };
         client.initialize()?;
+        logging::event(
+            "daemon_version",
+            json!({"version":client.version().map(|s| s.chars().take(32).collect::<String>())}),
+        );
         Ok(client)
     }
 }
@@ -96,6 +110,17 @@ impl<S: Read + Write> Client<S> {
         Ok(())
     }
     fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        let start = Instant::now();
+        let id = self.next_id + 1;
+        logging::event("request_start", json!({"method":method,"id":id}));
+        let result = self.request_inner(method, params);
+        logging::event(
+            "request_end",
+            json!({"method":method,"id":id,"elapsed_ms":start.elapsed().as_millis(),"ok":result.is_ok(),"failure":result.as_ref().err().map(logging::failure)}),
+        );
+        result
+    }
+    fn request_inner(&mut self, method: &str, params: Value) -> Result<Value> {
         ensure!(
             matches!(
                 method,
@@ -132,9 +157,19 @@ impl<S: Read + Write> Client<S> {
                         "Unexpected server request; refusing to participate"
                     );
                     if response.get("id") != Some(&json!(id)) {
+                        if response.get("id").is_some() {
+                            logging::event(
+                                "response_id_mismatch",
+                                json!({"method":method,"expected_id":id}),
+                            );
+                        }
                         continue;
                     }
                     if let Some(error) = response.get("error") {
+                        logging::event(
+                            "api_error",
+                            json!({"method":method,"id":id,"code":error.get("code").and_then(Value::as_i64)}),
+                        );
                         bail!("{method} API error: {error}");
                     }
                     return response
@@ -152,6 +187,16 @@ impl<S: Read + Write> Client<S> {
         }
     }
     pub fn read_thread(&mut self, id: &str) -> Result<Thread> {
+        let result = self.read_thread_inner(id);
+        if let Err(error) = &result {
+            logging::event(
+                "thread_read_failed",
+                json!({"thread_id":id.chars().take(128).collect::<String>(),"failure":logging::failure(error)}),
+            );
+        }
+        result
+    }
+    fn read_thread_inner(&mut self, id: &str) -> Result<Thread> {
         self.supported()?;
         let result = self.request("thread/read", json!({"threadId":id,"includeTurns":false}))?;
         let thread: Thread = serde_json::from_value(

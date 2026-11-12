@@ -8,3 +8,7 @@ target/
 *.pdb
 
 # Keep Cargo.lock tracked for this application.
+
+# Viewer diagnostics beside an executable
+logs/
+data/
