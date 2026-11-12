@@ -775,3 +775,55 @@ fn weekly_uses_ten_cells_and_requested_label_in_both_languages() {
     assert_eq!(remaining_bar(0, 10), "[░░░░░░░░░░]");
     assert_eq!(remaining_bar(100, 10), "[██████████]");
 }
+
+#[test]
+fn heading_separates_title_and_keeps_mode_colors_and_tab_hint_when_wrapped() {
+    for lang in [Language::Kor, Language::Eng] {
+        for monitor in [false, true] {
+            for width in [118, 80, 40] {
+                let lines = heading_lines(lang, monitor, Range::All, 2, 1, true, width);
+                assert_eq!(lines[0].to_string(), "Codex Session Monitor");
+                assert!(lines.iter().all(|line| line.width() <= width));
+                let text: String = lines[1..].iter().map(Line::to_string).collect();
+                assert!(text.contains(lang.text(if monitor {
+                    Text::Monitor
+                } else {
+                    Text::Select
+                })));
+                assert!(text.contains(&format!(
+                    "Tab → {}",
+                    lang.text(if monitor {
+                        Text::ToSelection
+                    } else {
+                        Text::ToMonitor
+                    })
+                )));
+                assert!(text.contains(lang.text(Text::Refreshing)));
+                assert!(text.contains(lang.text(Text::Outside)));
+                if width == 118 {
+                    assert_eq!(lines.len(), 2);
+                }
+                let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(
+                    width as u16,
+                    lines.len() as u16 + 1,
+                ))
+                .unwrap();
+                let mut display = lines;
+                display.push(Line::raw("Weekly limit | codex: [█████████░] 89%"));
+                terminal
+                    .draw(|frame| frame.render_widget(Paragraph::new(display), frame.area()))
+                    .unwrap();
+                let cells = &terminal.backend().buffer().content;
+                assert!(cells.iter().any(|cell| cell.bg
+                    == if monitor { Color::Green } else { Color::Cyan }
+                    && cell.fg == Color::Black));
+                assert!(
+                    cells
+                        .iter()
+                        .any(|cell| cell.symbol() == "T" && cell.fg == Color::Yellow)
+                );
+                assert_eq!(cells[cells.len() - width].symbol(), "W");
+            }
+        }
+    }
+}

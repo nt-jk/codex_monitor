@@ -2,7 +2,7 @@ use crate::{
     client::Client,
     i18n::{Language, Text},
     logging,
-    model::{Status, Thread, clean, seoul},
+    model::{Range, Status, Thread, clean, seoul},
     selection::{Selection, monitor_rows},
     usage::{AccountRateLimits, TokenUsageObservation, TokenUsageSource, compact_tokens},
 };
@@ -43,6 +43,90 @@ struct Update {
 struct RateLimitUpdate {
     result: std::result::Result<AccountRateLimits, String>,
     checked: DateTime<Utc>,
+}
+
+fn heading_lines(
+    lang: Language,
+    monitor: bool,
+    range: Range,
+    selected: usize,
+    outside: usize,
+    busy: bool,
+    width: usize,
+) -> Vec<Line<'static>> {
+    let bold = Style::default().add_modifier(Modifier::BOLD);
+    let mut lines = vec![Line::styled(
+        "Codex Session Monitor",
+        bold.fg(Color::LightCyan),
+    )];
+    let mode = Line::from(vec![
+        Span::styled(
+            format!(
+                " {} ",
+                lang.text(if monitor { Text::Monitor } else { Text::Select })
+            ),
+            bold.fg(Color::Black)
+                .bg(if monitor { Color::Green } else { Color::Cyan }),
+        ),
+        Span::raw("  "),
+        Span::styled("Tab", bold.fg(Color::Yellow)),
+        Span::raw(format!(
+            " → {}",
+            lang.text(if monitor {
+                Text::ToSelection
+            } else {
+                Text::ToMonitor
+            })
+        )),
+        Span::styled(
+            format!(
+                "  |  {}: {} · {}: {} · {}: {}",
+                lang.text(Text::Range),
+                lang.range(range),
+                lang.text(Text::Selected),
+                selected,
+                lang.text(Text::Outside),
+                outside
+            ),
+            Style::default().fg(Color::Gray),
+        ),
+        Span::styled(
+            if busy {
+                format!(" · {}", lang.text(Text::Refreshing))
+            } else {
+                String::new()
+            },
+            Style::default().fg(Color::Yellow),
+        ),
+    ]);
+    lines.extend(wrap_styled_line(mode, width));
+    lines
+}
+
+// Wrap header text without dropping the mode badge or key colors.
+fn wrap_styled_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
+    let width = width.max(1);
+    let mut lines = Vec::new();
+    let mut current = Line::default();
+    let mut used = 0;
+    for span in line.spans {
+        let mut part = String::new();
+        for ch in span.content.chars() {
+            let size = Span::raw(ch.to_string()).width();
+            if used > 0 && used + size > width {
+                current
+                    .spans
+                    .push(Span::styled(std::mem::take(&mut part), span.style));
+                lines.push(std::mem::take(&mut current));
+                used = 0;
+            }
+            part.push(ch);
+            used += size;
+        }
+        current.spans.push(Span::styled(part, span.style));
+    }
+    lines.push(current);
+    lines
 }
 
 fn weekly_lines(
@@ -590,43 +674,36 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             }
         });
         terminal.draw(|frame| {
+            let mut heading_lines = heading_lines(
+                lang,
+                monitor,
+                selection.list_filter,
+                selection.selected_threads.len(),
+                outside,
+                busy,
+                frame.area().width.saturating_sub(2) as usize,
+            );
             let mut quota_lines: Vec<_> = weekly_lines(quota.as_ref(), lang, now)
                 .into_iter()
                 .flat_map(|line| {
                     wrapped_lines(&line, frame.area().width.saturating_sub(2) as usize, 0)
                 })
                 .collect();
-            let max_quota_lines = frame.area().height.saturating_sub(13).max(1) as usize;
+            let max_quota_lines = (frame.area().height as usize)
+                .saturating_sub(11 + heading_lines.len())
+                .max(1);
             if quota_lines.len() > max_quota_lines {
                 quota_lines.truncate(max_quota_lines - 1);
                 quota_lines.push(Line::raw(lang.text(Text::MoreUsage)));
             }
             let areas = Layout::vertical([
-                Constraint::Length((4 + quota_lines.len()).min(u16::MAX as usize) as u16),
+                Constraint::Length(
+                    (2 + heading_lines.len() + quota_lines.len()).min(u16::MAX as usize) as u16,
+                ),
                 Constraint::Min(2),
                 Constraint::Length(5),
             ])
             .split(frame.area());
-            let heading = format!(
-                "Codex Session Monitor | {} | {} | {} {} | {} {}{}",
-                lang.text(if monitor { Text::Monitor } else { Text::Select }),
-                lang.range(selection.list_filter),
-                lang.text(Text::Selected),
-                selection.selected_threads.len(),
-                lang.text(Text::Outside),
-                outside,
-                if busy {
-                    format!(" | {}", lang.text(Text::Refreshing))
-                } else {
-                    String::new()
-                }
-            );
-            let guide = lang.text(if monitor {
-                Text::MonitorGuide
-            } else {
-                Text::SelectionGuide
-            });
-            let mut heading_lines = vec![Line::raw(heading), Line::raw(guide)];
             heading_lines.extend(quota_lines);
             frame.render_widget(
                 Paragraph::new(UiText::from(heading_lines))
@@ -769,7 +846,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             }
             let mut changed = false;
             match key.code {
-                KeyCode::Char('q') => break,
+                KeyCode::Char('q' | 'ㅂ') => break,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
                 KeyCode::Down if count > 0 => {
                     table_state.select(Some((table_state.selected().unwrap_or(0) + 1) % count))
@@ -812,13 +889,13 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     table_state.select(Some(0));
                     next_refresh = Instant::now();
                 }
-                KeyCode::Char('f') if !monitor => {
+                KeyCode::Char('f' | 'ㄹ') if !monitor => {
                     selection.list_filter = selection.list_filter.next();
                     expanded = None;
                     table_state.select(Some(0));
                     changed = true;
                 }
-                KeyCode::Char('r') => {
+                KeyCode::Char('r' | 'ㄱ') => {
                     logging::event("manual_refresh", json!({}));
                     next_refresh = Instant::now();
                     next_quota_refresh = Instant::now();
