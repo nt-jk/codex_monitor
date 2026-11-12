@@ -227,3 +227,124 @@ fn mock_monitor_abrupt_disconnect_then_recovers() {
 fn mock_monitor_timeout_then_recovers() {
     monitor_fault_then_recovery(Fault::NoResponse);
 }
+
+fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+    let row = |id, title, expanded| {
+        session_row(
+            SessionDisplay {
+                id,
+                title,
+                status: "Working",
+                checked: "15:13:37",
+                detail: r"D:\example\long-project-path\nested-directory\workspace",
+                selected: true,
+                expanded,
+            },
+            80,
+            lang,
+            Style::default().fg(Color::Green),
+        )
+    };
+    let mut state = TableState::default().with_selected(Some(selected));
+    terminal
+        .draw(|frame| {
+            frame.render_stateful_widget(
+                Table::new(
+                    [
+                        row("mock-detail-id", "한글 제목과 English title", expanded),
+                        row("mock-other-id", "Second session", false),
+                    ],
+                    [Constraint::Min(0)],
+                )
+                .row_highlight_style(Style::default().bg(Color::DarkGray)),
+                frame.area(),
+                &mut state,
+            );
+        })
+        .unwrap();
+    let buffer = terminal.backend().buffer();
+    // A session remains one selectable row despite its variable display height.
+    let highlighted_y = buffer
+        .content
+        .iter()
+        .position(|cell| cell.bg == Color::DarkGray)
+        .unwrap()
+        / 80;
+    assert_eq!(
+        highlighted_y,
+        if selected == 0 {
+            0
+        } else if expanded {
+            3
+        } else {
+            1
+        }
+    );
+    buffer
+        .content
+        .chunks(80)
+        .map(|line| {
+            let mut text = String::new();
+            let mut column = 0;
+            while column < line.len() {
+                let symbol = line[column].symbol();
+                text.push_str(symbol);
+                // Wide glyphs occupy a second placeholder buffer cell.
+                column += Span::raw(symbol).width().max(1);
+            }
+            text
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn details_hidden_by_default_and_expand_beneath_session_in_both_languages() {
+    for lang in [Language::Kor, Language::Eng] {
+        let collapsed = render_sessions(false, lang, 0);
+        assert!(collapsed.contains("▶"));
+        assert!(collapsed.contains("한글 제목과 English title"));
+        assert!(!collapsed.contains("mock-detail-id"));
+        assert!(!collapsed.contains("D:\\example"));
+        let expanded = render_sessions(true, lang, 0);
+        assert!(expanded.contains("▼"));
+        assert!(
+            expanded
+                .lines()
+                .nth(1)
+                .unwrap()
+                .starts_with("      Thread ID: mock-detail-id")
+        );
+        assert!(
+            expanded
+                .lines()
+                .nth(2)
+                .unwrap()
+                .starts_with(&format!("      {}: D:\\example", lang.text(Text::Detail)))
+        );
+        render_sessions(true, lang, 1);
+        render_sessions(false, lang, 1);
+    }
+}
+
+#[test]
+fn wrapped_details_preserve_text_and_indent() {
+    let original = "상세: D:\\긴경로\\example\\very-long-directory\\workspace";
+    let lines = detail_lines(original, 32);
+    assert!(lines.len() > 1);
+    assert!(lines.iter().all(|line| line.width() <= 32));
+    let restored: String = lines
+        .iter()
+        .map(|line| {
+            let text = line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>();
+            assert!(text.starts_with("      "));
+            text[6..].to_owned()
+        })
+        .collect();
+    assert_eq!(restored, original);
+}

@@ -17,6 +17,7 @@ use ratatui::{
     backend::CrosstermBackend,
     layout::{Constraint, Layout},
     style::{Color, Modifier, Style},
+    text::{Line, Span, Text as UiText},
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
 };
 use serde_json::json;
@@ -43,6 +44,111 @@ struct Observation {
     error: Option<String>,
 }
 struct ScreenGuard;
+
+struct SessionDisplay<'a> {
+    id: &'a str,
+    title: &'a str,
+    status: &'a str,
+    checked: &'a str,
+    detail: &'a str,
+    selected: bool,
+    expanded: bool,
+}
+
+// Keep one table row per session, even when its cell contains several detail lines.
+// This lets arrow keys and TableState continue to refer to sessions, not detail lines.
+fn session_row(
+    session: SessionDisplay<'_>,
+    width: usize,
+    lang: Language,
+    style: Style,
+) -> Row<'static> {
+    let mut lines = vec![summary_line(
+        if session.selected { "[x]" } else { "[ ]" },
+        session.status,
+        &clean(session.title),
+        session.checked,
+        if session.expanded { "▼" } else { "▶" },
+        width,
+        style,
+    )];
+    if session.expanded {
+        lines.extend(detail_lines(
+            &format!("{}: {}", lang.text(Text::Id), clean(session.id)),
+            width,
+        ));
+        lines.extend(detail_lines(
+            &format!(
+                "{}: {}",
+                lang.text(Text::Detail),
+                if session.detail.trim().is_empty() {
+                    lang.text(Text::Missing).to_owned()
+                } else {
+                    clean(session.detail)
+                }
+            ),
+            width,
+        ));
+    }
+    let height = lines.len().min(u16::MAX as usize) as u16;
+    Row::new([Cell::from(UiText::from(lines))]).height(height)
+}
+
+fn summary_line(
+    target: &str,
+    status: &str,
+    title: &str,
+    checked: &str,
+    indicator: &str,
+    width: usize,
+    style: Style,
+) -> Line<'static> {
+    Line::from(vec![
+        Span::raw(format!("{} ", fit(target, 4))),
+        Span::styled(fit(status, 12), style),
+        Span::raw(format!(
+            " {} {} {}",
+            fit(title, width.saturating_sub(29)),
+            fit(checked, 8),
+            indicator
+        )),
+    ])
+}
+
+fn fit(text: &str, width: usize) -> String {
+    let mut output = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let size = Span::raw(ch.to_string()).width();
+        if used + size > width {
+            break;
+        }
+        output.push(ch);
+        used += size;
+    }
+    output.push_str(&" ".repeat(width - used));
+    output
+}
+
+fn detail_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+    let indent = width.saturating_sub(1).min(6);
+    let available = width.saturating_sub(indent).max(1);
+    let mut lines = Vec::new();
+    let mut part = " ".repeat(indent);
+    let mut used = 0;
+    for ch in text.chars() {
+        let size = Span::raw(ch.to_string()).width();
+        if used > 0 && used + size > available {
+            lines.push(Line::raw(part));
+            part = " ".repeat(indent);
+            used = 0;
+        }
+        part.push(ch);
+        used += size;
+    }
+    lines.push(Line::raw(part));
+    lines
+}
 
 #[cfg(test)]
 mod tests;
@@ -148,6 +254,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut connection_error = None;
     let mut save_error = None;
     let mut notice = None;
+    let mut expanded: Option<String> = None;
     loop {
         if !busy && Instant::now() >= next_refresh {
             commands.send(Query {
@@ -217,6 +324,16 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             .iter()
             .filter(|s| !candidates.iter().any(|id| **id == s.thread_id))
             .count();
+        let focused_id = table_state.selected().and_then(|index| {
+            if monitor {
+                selection
+                    .selected_threads
+                    .get(index)
+                    .map(|s| s.thread_id.clone())
+            } else {
+                candidates.get(index).map(|id| (*id).clone())
+            }
+        });
         terminal.draw(|frame| {
             let areas = Layout::vertical([
                 Constraint::Length(4),
@@ -266,6 +383,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     })
                     .collect()
             };
+            let row_width = areas[1].width.saturating_sub(2) as usize;
             let rows = display.into_iter().map(|(id, title, thread)| {
                 let observation = observations.get(id);
                 let stale = observation
@@ -301,52 +419,48 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     _ => Style::default().fg(Color::LightBlue),
                 }
                 .add_modifier(Modifier::BOLD);
-                Row::new(vec![
-                    Cell::from(if selection.has(id) { "[x]" } else { "[ ]" }),
-                    Cell::from(match status {
-                        "Unavailable" => lang.text(Text::Unavailable),
-                        "Stale" => lang.text(Text::Stale),
-                        _ => status,
-                    })
-                    .style(style),
-                    Cell::from(clean(title)),
-                    Cell::from(clean(id)),
-                    Cell::from(checked),
-                    Cell::from(detail),
-                ])
+                session_row(
+                    SessionDisplay {
+                        id,
+                        title,
+                        status: match status {
+                            "Unavailable" => lang.text(Text::Unavailable),
+                            "Stale" => lang.text(Text::Stale),
+                            _ => status,
+                        },
+                        checked: &checked,
+                        detail: &detail,
+                        selected: selection.has(id),
+                        expanded: expanded.as_deref() == Some(id),
+                    },
+                    row_width,
+                    lang,
+                    style,
+                )
             });
-            let table = Table::new(
-                rows,
-                [
-                    Constraint::Length(4),
-                    Constraint::Length(12),
-                    Constraint::Percentage(28),
-                    Constraint::Length(36),
-                    Constraint::Length(8),
-                    Constraint::Min(10),
-                ],
-            )
-            .header(
-                Row::new([
-                    lang.text(Text::Target),
-                    lang.text(Text::Status),
-                    lang.text(Text::Title),
-                    lang.text(Text::Id),
-                    lang.text(Text::Checked),
-                    lang.text(Text::Detail),
-                ])
-                .style(Style::default().fg(Color::Cyan)),
-            )
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(lang.text(if count == 0 {
-                        Text::Empty
-                    } else {
-                        Text::Threads
-                    })),
-            )
-            .row_highlight_style(Style::default().bg(Color::DarkGray));
+            let table = Table::new(rows, [Constraint::Min(0)])
+                .header(
+                    Row::new([Cell::from(summary_line(
+                        lang.text(Text::Target),
+                        lang.text(Text::Status),
+                        lang.text(Text::Title),
+                        lang.text(Text::Checked),
+                        "",
+                        row_width,
+                        Style::default(),
+                    ))])
+                    .style(Style::default().fg(Color::Cyan)),
+                )
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title(lang.text(if count == 0 {
+                            Text::Empty
+                        } else {
+                            Text::Threads
+                        })),
+                )
+                .row_highlight_style(Style::default().bg(Color::DarkGray));
             frame.render_stateful_widget(table, areas[1], &mut table_state);
             let footer = format!(
                 "{}\n{}\n{}",
@@ -391,18 +505,34 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     (table_state.selected().unwrap_or(0) + count - 1) % count,
                 )),
                 KeyCode::Enter => {
-                    if selection.selected_threads.is_empty() {
+                    if let Some(id) = focused_id {
+                        if expanded.as_ref() == Some(&id) {
+                            expanded = None;
+                        } else {
+                            expanded = Some(id);
+                        }
+                    }
+                }
+                KeyCode::Tab => {
+                    if !monitor && selection.selected_threads.is_empty() {
                         notice = Some(Text::ChooseFirst);
                         logging::event("monitor_blocked", json!({"reason":"no_selection"}));
-                    } else if !monitor {
-                        logging::event("screen", json!({"mode":"monitor"}));
-                        monitor = true;
+                    } else {
+                        monitor = !monitor;
+                        logging::event(
+                            "screen",
+                            json!({"mode":if monitor {"monitor"} else {"selection"}}),
+                        );
                         notice = None;
+                        expanded = None;
                         table_state.select(Some(0));
                         next_refresh = Instant::now();
                     }
                 }
                 KeyCode::Esc => {
+                    if expanded.take().is_some() {
+                        continue;
+                    }
                     logging::event("screen", json!({"mode":"selection"}));
                     monitor = false;
                     notice = None;
@@ -411,6 +541,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 }
                 KeyCode::Char('f') if !monitor => {
                     selection.list_filter = selection.list_filter.next();
+                    expanded = None;
                     table_state.select(Some(0));
                     changed = true;
                 }
