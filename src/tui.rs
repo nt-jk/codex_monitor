@@ -4,7 +4,7 @@ use crate::{
     logging,
     model::{Status, Thread, clean, seoul},
     selection::{Selection, monitor_rows},
-    usage::{AccountRateLimits, TokenUsageObservation},
+    usage::{AccountRateLimits, TokenUsageObservation, TokenUsageSource, compact_tokens},
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -33,6 +33,7 @@ use std::{
 struct Query {
     candidates: bool,
     selected: Vec<String>,
+    detail: Option<String>,
 }
 struct Update {
     loaded: Option<Vec<String>>,
@@ -85,15 +86,13 @@ fn weekly_lines(
                 .and_then(|reset| DateTime::from_timestamp(reset, 0))
                 .map(|time| {
                     time.with_timezone(&seoul())
-                        .format("%m/%d %H:%M KST")
+                        .format("%-I:%M %p on %-d %b")
                         .to_string()
                 })
                 .unwrap_or_else(|| lang.text(Text::NotProvided).into());
             format!(
-                "{prefix} | {label}: {} {}% | {} {reset}",
-                lang.text(Text::Remaining),
+                "{prefix} | {label}: {}% left (resets {reset})",
                 window.remaining_percent(),
-                lang.text(Text::Resets)
             )
         })
         .collect()
@@ -143,13 +142,32 @@ fn session_row(
                 .usage
                 .model_context_window
                 .filter(|value| *value > 0)
-                .map(|value| format!("{value} tokens"))
+                .map(compact_tokens)
                 .unwrap_or_else(|| lang.text(Text::NotProvided).into());
+            if let (Some(percent), Some(used)) = (
+                observation.usage.context_remaining_percent(),
+                observation.usage.last.total_tokens,
+            ) {
+                lines.extend(context_gauge(
+                    &format!("{}:", lang.text(Text::ContextWindow)),
+                    percent,
+                    &format!(" ({} used / {capacity})", compact_tokens(used)),
+                    width,
+                ));
+            } else {
+                lines.extend(detail_lines(
+                    &format!("{}: {capacity}", lang.text(Text::ContextWindow)),
+                    width,
+                ));
+            }
             lines.extend(detail_lines(
                 &format!(
-                    "{}: {capacity} | {} {}",
-                    lang.text(Text::ContextWindow),
-                    lang.text(Text::Received),
+                    "{} {}",
+                    lang.text(if observation.source == TokenUsageSource::SessionLog {
+                        Text::Recorded
+                    } else {
+                        Text::Received
+                    }),
                     observation
                         .received
                         .with_timezone(&seoul())
@@ -157,6 +175,9 @@ fn session_row(
                 ),
                 width,
             ));
+            if observation.source == TokenUsageSource::SessionLog {
+                lines.extend(detail_lines(lang.text(Text::FromSessionLog), width));
+            }
             lines.extend(detail_lines(
                 &format!(
                     "{}: {} {} / {} {}",
@@ -193,6 +214,53 @@ fn session_row(
     }
     let height = lines.len().min(u16::MAX as usize) as u16;
     Row::new([Cell::from(UiText::from(lines))]).height(height)
+}
+
+fn context_gauge(label: &str, percent: u8, detail: &str, width: usize) -> Vec<Line<'static>> {
+    let color = if percent >= 50 {
+        Color::Green
+    } else if percent >= 20 {
+        Color::Yellow
+    } else {
+        Color::Red
+    };
+    let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
+    let available = width.saturating_sub(6);
+    let text = format!("{percent}% left{detail}");
+    if Line::raw(&text).width() > available {
+        let mut lines = detail_lines(label, width);
+        lines.extend(detail_lines(&text, width));
+        return lines;
+    }
+    // On narrow terminals, keep the numbers and omit only the optional bar.
+    let show_bar = Line::raw(&text).width() + 23 <= available;
+    let value_width = Line::raw(&text).width() + if show_bar { 23 } else { 0 };
+    let inline = Line::raw(label).width() + 1 + value_width <= available;
+    let mut lines = if inline {
+        Vec::new()
+    } else {
+        detail_lines(label, width)
+    };
+    let mut spans = vec![Span::raw("      ")];
+    if inline {
+        spans.push(Span::raw(format!("{label} ")));
+    }
+    if show_bar {
+        let filled = (percent as usize * 20 + 50) / 100;
+        spans.extend([
+            Span::raw("["),
+            Span::styled("█".repeat(filled), style),
+            Span::styled("░".repeat(20 - filled), Style::default().fg(Color::Gray)),
+            Span::raw("] "),
+        ]);
+    }
+    spans.push(Span::styled(format!("{percent}% left"), style));
+    spans.push(Span::styled(
+        detail.to_owned(),
+        Style::default().fg(Color::Gray),
+    ));
+    lines.push(Line::from(spans));
+    lines
 }
 
 fn summary_line(
@@ -293,17 +361,36 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
                 let result = client.read_thread(&id).map_err(|e| format!("{e:#}"));
                 rows.push((id, result, Utc::now()));
             }
+            let mut token_usage: BTreeMap<_, _> = client
+                .token_usage()
+                .iter()
+                .filter(|(id, _)| {
+                    rows.iter()
+                        .any(|(row_id, result, _)| row_id == *id && result.is_ok())
+                })
+                .map(|(id, usage)| (id.clone(), usage.clone()))
+                .collect();
+            if let Some(detail_id) = query.detail
+                && !token_usage.contains_key(&detail_id)
+                && let Some(thread) = rows
+                    .iter()
+                    .find(|(id, _, _)| id == &detail_id)
+                    .and_then(|(_, result, _)| result.as_ref().ok())
+            {
+                match crate::rollout::context(thread) {
+                    Ok(Some(usage)) => {
+                        token_usage.insert(detail_id, usage);
+                    }
+                    Ok(None) => {}
+                    Err(error) => logging::event(
+                        "context_read_failed",
+                        json!({"thread_id":detail_id.chars().take(128).collect::<String>(),"failure":logging::failure(&error)}),
+                    ),
+                }
+            }
             Ok(Update {
                 loaded,
-                token_usage: client
-                    .token_usage()
-                    .iter()
-                    .filter(|(id, _)| {
-                        rows.iter()
-                            .any(|(row_id, result, _)| row_id == *id && result.is_ok())
-                    })
-                    .map(|(id, usage)| (id.clone(), usage.clone()))
-                    .collect(),
+                token_usage,
                 rows,
                 error: None,
             })
@@ -424,6 +511,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             commands.send(Query {
                 candidates: !monitor,
                 selected: selection.monitor_ids(),
+                detail: expanded.clone(),
             })?;
             busy = true;
         }
@@ -693,6 +781,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                             expanded = None;
                         } else {
                             expanded = Some(id);
+                            next_refresh = Instant::now();
                         }
                     }
                 }

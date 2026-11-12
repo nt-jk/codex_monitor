@@ -88,6 +88,9 @@ pub struct Thread {
     pub parent_thread_id: Option<String>,
     #[serde(default)]
     pub source: Value,
+    // Needed only for the read-only context fallback; preserve existing CLI JSON.
+    #[serde(default, rename = "path", skip_serializing)]
+    pub rollout_path: Option<std::path::PathBuf>,
 }
 
 impl Thread {

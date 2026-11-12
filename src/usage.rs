@@ -88,6 +88,7 @@ impl AccountRateLimits {
 pub struct TokenUsageBreakdown {
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub total_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -96,6 +97,49 @@ pub struct ThreadTokenUsage {
     // Deliberately do not use cumulative `total` as context occupancy.
     pub last: TokenUsageBreakdown,
     pub model_context_window: Option<u64>,
+}
+impl ThreadTokenUsage {
+    /// Match Codex 0.167.1 TokenUsage::percent_of_context_window_remaining.
+    /// `last.totalTokens` is the latest context count, not cumulative `total`.
+    pub fn context_remaining_percent(&self) -> Option<u8> {
+        const BASELINE: u64 = 12_000;
+        let window = self.model_context_window.filter(|window| *window > 0)?;
+        let total = self.last.total_tokens?;
+        if window <= BASELINE {
+            return Some(0);
+        }
+        let usable = window - BASELINE;
+        let remaining = usable.saturating_sub(total.saturating_sub(BASELINE));
+        Some((100.0 * remaining as f64 / usable as f64).round() as u8)
+    }
+}
+
+pub fn compact_tokens(value: u64) -> String {
+    if value < 1000 {
+        return value.to_string();
+    }
+    let (scale, suffix) = [
+        (999_500_000_000, 1_000_000_000_000.0, "T"),
+        (999_500_000, 1_000_000_000.0, "B"),
+        (999_500, 1_000_000.0, "M"),
+    ]
+    .into_iter()
+    .find(|(threshold, _, _)| value >= *threshold)
+    .map(|(_, scale, suffix)| (scale, suffix))
+    .unwrap_or((1000.0, "K"));
+    let scaled = value as f64 / scale;
+    let digits = if scaled < 10.0 {
+        2
+    } else if scaled < 100.0 {
+        1
+    } else {
+        0
+    };
+    let mut text = format!("{scaled:.digits$}");
+    if text.contains('.') {
+        text = text.trim_end_matches('0').trim_end_matches('.').to_owned();
+    }
+    format!("{text}{suffix}")
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,12 +154,62 @@ pub struct TokenUsageNotification {
 pub struct TokenUsageObservation {
     pub usage: ThreadTokenUsage,
     pub received: DateTime<Utc>,
+    pub source: TokenUsageSource,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenUsageSource {
+    Notification,
+    SessionLog,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn codex_context_percentage_uses_last_total_and_baseline() {
+        let mut usage = ThreadTokenUsage {
+            last: TokenUsageBreakdown {
+                input_tokens: 305790,
+                output_tokens: 83,
+                total_tokens: Some(305873),
+            },
+            model_context_window: Some(760000),
+        };
+        assert_eq!(usage.context_remaining_percent(), Some(61));
+        assert_eq!(compact_tokens(usage.last.total_tokens.unwrap()), "306K");
+        for (tokens, expected) in [(0, 100), (12000, 100), (760000, 0), (900000, 0)] {
+            usage.last.total_tokens = Some(tokens);
+            assert_eq!(usage.context_remaining_percent(), Some(expected));
+        }
+        usage.model_context_window = Some(12000);
+        assert_eq!(usage.context_remaining_percent(), Some(0));
+        usage.model_context_window = None;
+        assert!(usage.context_remaining_percent().is_none());
+        usage.model_context_window = Some(760000);
+        usage.last.total_tokens = None;
+        assert!(usage.context_remaining_percent().is_none());
+    }
+
+    #[test]
+    fn compact_token_units_follow_codex_rounding_and_unit_boundaries() {
+        for (value, text) in [
+            (0, "0"),
+            (999, "999"),
+            (1000, "1K"),
+            (1234, "1.23K"),
+            (12345, "12.3K"),
+            (305873, "306K"),
+            (760000, "760K"),
+            (999500, "1M"),
+            (999500000, "1B"),
+            (999500000000, "1T"),
+        ] {
+            assert_eq!(compact_tokens(value), text);
+        }
+    }
 
     #[test]
     fn weekly_windows_follow_duration_and_all_buckets_not_position() {

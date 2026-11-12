@@ -41,6 +41,7 @@ impl Harness {
             .send(Query {
                 candidates,
                 selected: vec!["mock-selected".into()],
+                detail: None,
             })
             .unwrap();
         self.updates
@@ -378,7 +379,7 @@ fn weekly_display_handles_unavailable_missing_expired_and_stale_values_in_both_l
     for lang in [Language::Kor, Language::Eng] {
         let text = weekly_lines(Some(&good), lang, now).join("\n");
         assert!(text.contains("91%"));
-        assert!(text.contains("11/18 19:28 KST"));
+        assert!(text.contains("7:28 PM on 18 Nov"));
         assert!(weekly_lines(None, lang, now)[0].contains(lang.text(Text::Loading)));
         assert!(weekly_lines(Some(&failed), lang, now)[0].contains(lang.text(Text::Unavailable)));
         assert!(weekly_lines(Some(&absent), lang, now)[0].contains(lang.text(Text::NotProvided)));
@@ -522,44 +523,59 @@ fn received_context_displays_capacity_and_last_request_separately() {
             last: TokenUsageBreakdown {
                 input_tokens: 1234,
                 output_tokens: 56,
+                total_tokens: Some(1290),
             },
         },
         received: DateTime::from_timestamp(1794990000, 0).unwrap(),
+        source: TokenUsageSource::Notification,
     };
-    for lang in [Language::Kor, Language::Eng] {
-        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 12)).unwrap();
-        terminal
-            .draw(|frame| {
-                let row = session_row(
-                    SessionDisplay {
-                        id: "mock-context",
-                        title: "Context test",
-                        status: "Ready",
-                        checked: "15:13:37",
-                        detail: "D:\\example",
-                        selected: true,
-                        expanded: true,
-                        token_usage: Some(&observation),
-                    },
-                    100,
-                    lang,
-                    Style::default(),
+    for source in [TokenUsageSource::Notification, TokenUsageSource::SessionLog] {
+        let mut observation = observation.clone();
+        observation.source = source;
+        for lang in [Language::Kor, Language::Eng] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 12)).unwrap();
+            terminal
+                .draw(|frame| {
+                    let row = session_row(
+                        SessionDisplay {
+                            id: "mock-context",
+                            title: "Context test",
+                            status: "Ready",
+                            checked: "15:13:37",
+                            detail: "D:\\example",
+                            selected: true,
+                            expanded: true,
+                            token_usage: Some(&observation),
+                        },
+                        100,
+                        lang,
+                        Style::default(),
+                    );
+                    frame.render_widget(Table::new([row], [Constraint::Min(0)]), frame.area());
+                })
+                .unwrap();
+            let text = terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>();
+            for expected in ["256K)", "1234", "56", "% left"] {
+                assert!(text.contains(expected));
+            }
+            assert!(!text.contains(lang.text(Text::TokenNotReceived)));
+            if source == TokenUsageSource::SessionLog {
+                assert!(
+                    text.replace(' ', "")
+                        .contains(&lang.text(Text::FromSessionLog).replace(' ', ""))
                 );
-                frame.render_widget(Table::new([row], [Constraint::Min(0)]), frame.area());
-            })
-            .unwrap();
-        let text = terminal
-            .backend()
-            .buffer()
-            .content
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect::<String>();
-        for expected in ["256000 tokens", "1234", "56"] {
-            assert!(text.contains(expected));
+                assert!(
+                    text.replace(' ', "")
+                        .contains(&lang.text(Text::Recorded).replace(' ', ""))
+                );
+            }
         }
-        assert!(!text.contains('%')); // No unsupported exact context percentage.
-        assert!(!text.contains(lang.text(Text::TokenNotReceived)));
     }
 }
 
@@ -592,6 +608,69 @@ fn quota_wrapping_preserves_long_bucket_labels_and_reset_times() {
             })
             .collect();
         assert_eq!(reconstructed, text);
-        assert!(reconstructed.ends_with("KST"));
+        assert!(reconstructed.ends_with("7:28 PM on 18 Nov)"));
+    }
+}
+
+// Opt-in live check. Unlike the mocks above, this connects to the existing
+// daemon and reads only metadata plus its validated session-file paths.
+#[test]
+#[ignore = "Manual read-only verification against an existing local daemon"]
+fn real_readonly_context_snapshots() {
+    let socket = crate::client::default_socket().unwrap();
+    let mut client = Client::connect(&socket).unwrap();
+    let ids = client.loaded_ids().unwrap();
+    let (commands, receiver) = mpsc::channel();
+    let (sender, results) = mpsc::channel();
+    let worker = thread::spawn(move || worker(socket, receiver, sender));
+    let mut count = 0;
+    for id in ids {
+        commands
+            .send(Query {
+                candidates: false,
+                selected: vec![id.clone()],
+                detail: Some(id.clone()),
+            })
+            .unwrap();
+        let update = results.recv_timeout(WAIT).unwrap();
+        assert!(update.error.is_none());
+        if let Some(snapshot) = update.token_usage.get(&id) {
+            assert_eq!(snapshot.source, TokenUsageSource::SessionLog);
+            println!(
+                "thread={} context={:?} last_input={} last_output={} recorded={}",
+                id,
+                snapshot.usage.model_context_window,
+                snapshot.usage.last.input_tokens,
+                snapshot.usage.last.output_tokens,
+                snapshot.received
+            );
+            count += 1;
+        }
+    }
+    drop(commands);
+    worker.join().unwrap();
+    assert!(count > 0, "No readable token snapshots found");
+}
+
+#[test]
+fn context_gauge_keeps_requested_summary_and_remaining_bar_on_narrow_screens() {
+    let detail = " (306K used / 760K)";
+    for width in [118, 80, 50, 32] {
+        let lines = context_gauge("Context window:", 61, detail, width);
+        assert!(lines.iter().all(|line| line.width() <= width));
+        let text = lines
+            .iter()
+            .map(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<String>();
+        let text = text.replace(' ', "");
+        assert!(text.contains("61%left(306Kused/760K)"));
+        if width >= 80 {
+            assert!(text.contains("[████████████░░░░░░░░]"));
+        }
     }
 }

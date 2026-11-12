@@ -1,6 +1,9 @@
 # Rust / Cargo build output (including nested crates)
 target/
 
+# Temporary state preservation during build.bat full
+.build-preserve/
+
 # rustfmt backup files
 **/*.rs.bk
 

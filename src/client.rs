@@ -19,15 +19,18 @@ type Socket = uds_windows::UnixStream;
 #[cfg(unix)]
 type Socket = std::os::unix::net::UnixStream;
 
-pub fn default_socket() -> Result<PathBuf> {
-    let home = std::env::var_os("CODEX_HOME")
+pub(crate) fn codex_home() -> Result<PathBuf> {
+    std::env::var_os("CODEX_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
                 .map(|p| PathBuf::from(p).join(".codex"))
         })
-        .context("Cannot locate CODEX_HOME or the current user's home")?;
-    Ok(home
+        .context("Cannot locate CODEX_HOME or the current user's home")
+}
+
+pub fn default_socket() -> Result<PathBuf> {
+    Ok(codex_home()?
         .join("app-server-control")
         .join("app-server-control.sock"))
 }
@@ -233,6 +236,7 @@ impl<S: Read + Write> Client<S> {
                     TokenUsageObservation {
                         usage: notification.token_usage,
                         received: chrono::Utc::now(),
+                        source: crate::usage::TokenUsageSource::Notification,
                     },
                 );
                 logging::event(

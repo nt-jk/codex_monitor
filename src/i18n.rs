@@ -94,13 +94,18 @@ impl Language {
             Text::Loading => ("조회 중", "loading"),
             Text::ContextWindow => ("컨텍스트 한도", "Context window"),
             Text::TokenNotReceived => (
-                "정보 미수신 (읽기 전용 연결)",
-                "Not received (read-only connection)",
+                "정보 없음 (토큰 알림/세션 기록 확인 불가)",
+                "Unavailable (no token snapshot)",
             ),
             Text::LastRequestTokens => ("최근 요청 토큰", "Last request tokens"),
             Text::Input => ("입력", "input"),
             Text::Output => ("출력", "output"),
             Text::Received => ("마지막 수신", "last received"),
+            Text::Recorded => ("기록 시각", "recorded"),
+            Text::FromSessionLog => (
+                "출처: 세션 기록 (읽기 전용)",
+                "Source: session log (read-only)",
+            ),
             Text::MoreUsage => (
                 "나머지 한도는 터미널 높이를 늘려 확인하세요.",
                 "Increase terminal height to see more quota details.",
@@ -184,5 +189,7 @@ pub enum Text {
     Input,
     Output,
     Received,
+    Recorded,
+    FromSessionLog,
     MoreUsage,
 }

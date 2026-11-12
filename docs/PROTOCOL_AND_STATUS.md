@@ -75,6 +75,18 @@ Rust TUI / Rust API layer
 - 기존 Windows 소켓 상대 검증과 요청 제한을 유지한다. `thread/read`는 `includeTurns:false`만 허용한다. 서버가 승인을 요청해도 응답하지 않는다. 추가 로그는 조회 메서드·성공/실패 분류·주간 창 개수·토큰 알림 수신 Thread ID뿐이며 계정 ID/메일/한도 응답 원문/대화는 기록하지 않는다. 저장 경로는 기존 EXE 옆 data/logs만 사용한다.
 - 실제 0.167.1: 주간 창이 primary에 반환됨(10080분, 당시 사용 9%, 초기화 2026-11-18 19:28:38 KST). 두 Loaded Thread의 메타데이터에는 tokenUsage/modelContextWindow가 없고 알림도 미수신이었다. 컨텍스트 숫자 수신·표시는 모의 데이터 시험 결과와 구분한다.
 
+### 컨텍스트의 제한된 세션 기록 보완
+
+- 표시 확장: `last.totalTokens`/`last_token_usage.total_tokens`를 최근 컨텍스트 토큰 수로 읽는다. 남은 %는 baseline=12000, usable=window-baseline, used=max(0,last.total-baseline), remaining=max(0,usable-used)로 계산하고 remaining/usable*100을 반올림한다. window<=12000은 0%, window/last.total 미제공이면 %를 표시하지 않는다. 누적 total_token_usage는 여전히 사용하지 않는다. 이는 Codex CLI의 사용자 제어 가능 컨텍스트 추정치이며 단순 used/window 비율과 다를 수 있다.
+- 근거: [protocol.rs](https://github.com/openai/codex/blob/rust-v0.167.1/codex-rs/protocol/src/protocol.rs), [status/card.rs](https://github.com/openai/codex/blob/rust-v0.167.1/codex-rs/tui/src/status/card.rs), [status/helpers.rs](https://github.com/openai/codex/blob/rust-v0.167.1/codex-rs/tui/src/status/helpers.rs). K/M/B/T 단위 반올림과 주간 한도의 12시간제 영문 날짜를 맞추되 시간대는 기존 KST를 유지한다.
+- API 응답에 컨텍스트 통계가 없고 읽기 전용 연결에 토큰 알림이 오지 않는 것을 실제로 확인하여 보완한다. AGENTS.md의 "읽기에도 가능한 한 공식 데몬 API" 원칙에 따라 알림을 우선하고, 상세를 펼친 Thread 한 개에만 기록 조회를 적용한다.
+- 새 RPC는 없다. 기존 `thread/read {threadId,includeTurns:false}`의 `thread.path`를 내부용 필드로 받아 해당 파일만 연다. 경로를 생성/검색하지 않으며 CLI JSON 출력에는 path를 추가하지 않는다.
+- 로컬 절대 경로, CODEX_HOME 아래 sessions/archived_sessions의 canonical 경계, rollout 파일명과 ID, 첫 session_meta.payload.id를 검증한다. UNC/범위 밖/다른 Thread/없는 파일/잘못된 헤더는 거부한다. 열린 파일은 일반 파일이어야 한다.
+- OpenOptions는 read만 설정하고 Windows 공유 읽기/쓰기/삭제를 모두 허용하여 기존 writer를 막지 않는다. 헤더 최대 1 MiB, 파일 끝 최대 1 MiB의 완결된 줄만 읽는다. 최신 `event_msg/token_count`의 info.model_context_window와 last_token_usage.input_tokens/output_tokens, record.timestamp만 반환하며 누적 total은 사용하지 않는다.
+- 구문/형식이 다른 줄, info:null, 기록 중인 미완성 마지막 줄은 건너뛴다. 정보가 없으면 None, 경로/파일 오류는 별도 로그의 오류 분류만 남긴다. 둘 다 세션 상태 조회 실패로 바꾸지 않는다. 기록이 한도 밖에 있거나 헤더가 너무 크면 수치를 얻지 못할 수 있다.
+- 파일은 쓰기/생성/수정/복구/삭제/권한 변경하지 않는다. OS 파일 읽기 I/O와 transient JSON 처리만 추가하며 대화 본문·파일 경로·원문을 viewer JSON/로그에 저장하지 않는다. 상태 변경 RPC와 DB/설정/메모리 직접 접근도 추가하지 않는다.
+- 실제 0.167.1의 두 Thread 기록에서 model_context_window=760000을 읽었으며 서로 다른 last 입력/출력과 기록 시각을 확인했다. UI는 API 수신 시각과 기록 시각/출처를 구분한다.
+
 공식 TUI는 `thread/status/changed`, `turn/started`, `thread/closed`, `thread/name/updated` 등 알림을 반영한다. 해당 메서드 이름과 세션 구독 조건은 0.167.0에서 확인한다.
 
 **첫 릴리즈**: 적정 간격의 메타데이터 조회(예: 수 초 간격, 아직 미확정)로 안전하게 시작. 서버와 CLI에 부하나 상태 변화가 없는지 테스트.  
