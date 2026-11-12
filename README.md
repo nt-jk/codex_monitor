@@ -2,6 +2,13 @@
 
 현재 저장소에는 인계 문서를 바탕으로 새로 구현한 Rust 앱 `codex-session-probe` v0.2.0이 있습니다. 이전 프로토타입의 원본 복원은 아닙니다. Windows의 기존 Codex 데몬에만 연결하며, 세션 생성·재개·중단 API는 호출하지 않습니다.
 
+Windows에서는 다음 배치 명령을 사용할 수 있습니다. `clean`은 이 앱의 릴리스 빌드 결과만 정리하고 의존 라이브러리 빌드 결과는 유지합니다. 다른 작업 폴더에서 배치 파일 경로로 호출해도 프로젝트 폴더를 기준으로 실행하며 Cargo 종료 코드를 반환합니다.
+
+```powershell
+.\build.bat build
+.\build.bat clean
+```
+
 ```powershell
 cargo build --release --locked
 .\target\release\codex-session-probe.exe info
