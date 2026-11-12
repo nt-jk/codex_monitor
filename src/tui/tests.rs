@@ -239,6 +239,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
                 checked: "15:13:37",
                 detail: r"D:\example\long-project-path\nested-directory\workspace",
                 selected: true,
+                editable: true,
                 expanded,
                 token_usage: None,
             },
@@ -518,11 +519,11 @@ fn received_context_displays_capacity_and_last_request_separately() {
     use crate::usage::{ThreadTokenUsage, TokenUsageBreakdown};
     let observation = TokenUsageObservation {
         usage: ThreadTokenUsage {
-            model_context_window: Some(256000),
+            model_context_window: Some(760000),
             last: TokenUsageBreakdown {
-                input_tokens: 1234,
+                input_tokens: 148944,
                 output_tokens: 56,
-                total_tokens: Some(1290),
+                total_tokens: Some(149000),
             },
         },
         received: DateTime::from_timestamp(1794990000, 0).unwrap(),
@@ -543,6 +544,7 @@ fn received_context_displays_capacity_and_last_request_separately() {
                             checked: "15:13:37",
                             detail: "D:\\example",
                             selected: true,
+                            editable: true,
                             expanded: true,
                             token_usage: Some(&observation),
                         },
@@ -560,9 +562,27 @@ fn received_context_displays_capacity_and_last_request_separately() {
                 .iter()
                 .map(|cell| cell.symbol())
                 .collect::<String>();
-            for expected in ["256K", "1234", "56", "% left"] {
+            for expected in [
+                "760K",
+                "148944",
+                "56",
+                "149000",
+                "82% left (149K used / 760K)",
+            ] {
                 assert!(text.contains(expected));
             }
+            let summary: String = terminal.backend().buffer().content[..100]
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect();
+            assert!(summary.contains("[██████░] 82%"));
+            assert!(!summary.contains("left"));
+            assert!(!summary.contains("used"));
+            assert!(
+                !terminal.backend().buffer().content[100..]
+                    .iter()
+                    .any(|cell| cell.symbol().contains('█') || cell.symbol().contains('░'))
+            );
             assert!(!text.contains(lang.text(Text::TokenNotReceived)));
             if source == TokenUsageSource::SessionLog {
                 assert!(
@@ -655,7 +675,7 @@ fn real_readonly_context_snapshots() {
 fn context_header_is_between_title_and_updated_in_both_languages() {
     for lang in [Language::Kor, Language::Eng] {
         let header = summary_line(
-            lang.text(Text::Target),
+            Span::raw(format!("{} ", fit(lang.text(Text::Target), 4))),
             lang.text(Text::Status),
             lang.text(Text::Title),
             Line::raw(fit("Context", context_column_width(118))),
@@ -695,6 +715,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
                     checked: "15:13:37",
                     detail: "hidden-detail",
                     selected: true,
+                    editable: true,
                     expanded: false,
                     token_usage: Some(&observation),
                 },
@@ -721,12 +742,9 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
             if width >= 60 {
                 assert!(text.contains("[████░░░]"));
             }
-            if width >= 110 {
-                assert!(text.contains("61% left (306K used / 760K)"));
-            }
-            if width >= 80 {
-                assert!(text.contains("61% left"));
-            }
+            assert!(!text.contains("left"));
+            assert!(!text.contains("used"));
+            assert!(!text.contains("760K"));
             if width >= 50 {
                 assert!(text.contains("61%"));
             }
@@ -752,7 +770,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
     observation.usage.last.total_tokens = None;
     assert_eq!(
         context_summary(Some(&observation), 40).to_string().trim(),
-        "760K"
+        "—"
     );
 }
 
@@ -774,6 +792,54 @@ fn weekly_uses_ten_cells_and_requested_label_in_both_languages() {
     }
     assert_eq!(remaining_bar(0, 10), "[░░░░░░░░░░]");
     assert_eq!(remaining_bar(100, 10), "[██████████]");
+}
+
+#[test]
+fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
+    for lang in [Language::Kor, Language::Eng] {
+        for editable in [true, false] {
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 3)).unwrap();
+            let row = session_row(
+                SessionDisplay {
+                    id: "mock",
+                    title: "Title",
+                    status: "Working",
+                    checked: "12:00:00",
+                    detail: "",
+                    selected: true,
+                    editable,
+                    expanded: false,
+                    token_usage: None,
+                },
+                78,
+                lang,
+                Style::default().fg(Color::Green),
+            );
+            terminal
+                .draw(|frame| {
+                    frame.render_stateful_widget(
+                        Table::new([row], [Constraint::Min(0)])
+                            .row_highlight_style(Style::default().bg(Color::DarkGray)),
+                        frame.area(),
+                        &mut TableState::default().with_selected(Some(0)),
+                    )
+                })
+                .unwrap();
+            let cells = &terminal.backend().buffer().content;
+            assert_eq!(cells[1].symbol(), "✓");
+            assert_eq!(
+                cells[1].fg,
+                if editable { Color::Cyan } else { Color::Gray }
+            );
+            assert_eq!(cells[1].bg, Color::DarkGray);
+            // The session's status stays colored; only the selection control is disabled.
+            assert_eq!(cells[5].fg, Color::Green);
+        }
+        assert!(lang.text(Text::SelectionLocked).contains("Space"));
+        assert!(lang.text(Text::SelectionLocked).contains("f"));
+        assert!(lang.text(Text::SelectionLocked).contains("Tab"));
+        assert!(lang.text(Text::LockedTargets).contains("Tab"));
+    }
 }
 
 #[test]

@@ -21,6 +21,11 @@ impl Language {
             Text::ToSelection => ("세션 선택으로 전환", "Change session selection"),
             Text::Selected => ("선택", "selected"),
             Text::Target => ("대상", "Pick"),
+            Text::LockedTargets => ("대상 고정 · Tab으로 변경", "Targets locked · Tab to edit"),
+            Text::SelectionLocked => (
+                "선택 변경 잠금: Space / f 사용 안 함 · Tab으로 세션 선택 화면에서 변경",
+                "Selection locked: Space / f disabled · Press Tab to edit selection",
+            ),
             Text::Outside => ("화면 밖 선택", "outside view"),
             Text::Refreshing => ("갱신 중", "refreshing"),
             Text::Missing => ("정보 조회 불가", "Metadata unavailable"),
@@ -47,8 +52,8 @@ impl Language {
                 "No sessions selected. Select at least one with Space, then press Tab.",
             ),
             Text::EditSelection => (
-                "Tab으로 선택 화면에 돌아가 Space로 선택/해제하세요.",
-                "Press Tab to return to selection, then Space to select or deselect.",
+                "모니터링 중에는 선택을 변경할 수 없습니다. Tab → 세션 선택 → Space로 변경하세요.",
+                "Selection is locked while monitoring. Press Tab, then Space to edit selection.",
             ),
             Text::Keys => (
                 "[ ] 제외  [✓] 대상  |  Space 선택/해제  Enter 상세  Esc 접기\n↑/↓ 이동  f/ㄹ 기간  r/ㄱ 갱신  q/ㅂ 종료",
@@ -102,6 +107,7 @@ impl Language {
             Text::LastRequestTokens => ("최근 요청 토큰", "Last request tokens"),
             Text::Input => ("입력", "input"),
             Text::Output => ("출력", "output"),
+            Text::Total => ("합계", "total"),
             Text::Received => ("마지막 수신", "last received"),
             Text::Recorded => ("기록 시각", "recorded"),
             Text::FromSessionLog => (
@@ -147,6 +153,8 @@ pub enum Text {
     ToSelection,
     Selected,
     Target,
+    LockedTargets,
+    SelectionLocked,
     Outside,
     Refreshing,
     Missing,
@@ -192,6 +200,7 @@ pub enum Text {
     LastRequestTokens,
     Input,
     Output,
+    Total,
     Received,
     Recorded,
     FromSessionLog,

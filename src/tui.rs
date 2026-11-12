@@ -195,6 +195,7 @@ struct SessionDisplay<'a> {
     checked: &'a str,
     detail: &'a str,
     selected: bool,
+    editable: bool,
     expanded: bool,
     token_usage: Option<&'a TokenUsageObservation>,
 }
@@ -208,7 +209,7 @@ fn session_row(
     style: Style,
 ) -> Row<'static> {
     let mut lines = vec![summary_line(
-        if session.selected { "[✓]" } else { "[ ]" },
+        selection_marker(session.selected, session.editable),
         session.status,
         &clean(session.title),
         context_summary(session.token_usage, context_column_width(width)),
@@ -228,8 +229,18 @@ fn session_row(
                 .filter(|value| *value > 0)
                 .map(compact_tokens)
                 .unwrap_or_else(|| lang.text(Text::NotProvided).into());
+            let context = match (
+                observation.usage.context_remaining_percent(),
+                observation.usage.last.total_tokens,
+            ) {
+                (Some(percent), Some(used)) => format!(
+                    "{percent}% left ({} used / {capacity})",
+                    compact_tokens(used)
+                ),
+                _ => capacity,
+            };
             lines.extend(detail_lines(
-                &format!("{}: {capacity}", lang.text(Text::ContextWindow)),
+                &format!("{}: {context}", lang.text(Text::ContextWindow)),
                 width,
             ));
             lines.extend(detail_lines(
@@ -252,12 +263,19 @@ fn session_row(
             }
             lines.extend(detail_lines(
                 &format!(
-                    "{}: {} {} / {} {}",
+                    "{}: {} {} / {} {} / {} {}",
                     lang.text(Text::LastRequestTokens),
                     lang.text(Text::Input),
                     observation.usage.last.input_tokens,
                     lang.text(Text::Output),
-                    observation.usage.last.output_tokens
+                    observation.usage.last.output_tokens,
+                    lang.text(Text::Total),
+                    observation
+                        .usage
+                        .last
+                        .total_tokens
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| lang.text(Text::NotProvided).into())
                 ),
                 width,
             ));
@@ -295,9 +313,7 @@ fn remaining_bar(percent: u8, size: usize) -> String {
 
 fn context_column_width(width: usize) -> usize {
     match width {
-        110.. => 40,
-        80.. => 19,
-        60.. => 13,
+        60.. => 14,
         _ => width.saturating_sub(30).min(7),
     }
 }
@@ -307,15 +323,7 @@ fn context_summary(observation: Option<&TokenUsageObservation>, width: usize) ->
         return Line::raw(fit("—", width));
     };
     let Some(percent) = observation.usage.context_remaining_percent() else {
-        return Line::raw(fit(
-            &observation
-                .usage
-                .model_context_window
-                .filter(|value| *value > 0)
-                .map(compact_tokens)
-                .unwrap_or_else(|| "—".into()),
-            width,
-        ));
+        return Line::raw(fit("—", width));
     };
     let color = if percent >= 50 {
         Color::Green
@@ -325,20 +333,11 @@ fn context_summary(observation: Option<&TokenUsageObservation>, width: usize) ->
         Color::Red
     };
     let style = Style::default().fg(color).add_modifier(Modifier::BOLD);
-    let full = format!(
-        "{percent}% left ({} used / {})",
-        compact_tokens(observation.usage.last.total_tokens.unwrap()),
-        compact_tokens(observation.usage.model_context_window.unwrap())
-    );
-    // Keep a seven-cell bar when possible; shorten the text before the title disappears.
-    let short = format!("{percent}% left");
     let percent_only = format!("{percent}%");
-    let text = [full, short, percent_only.clone()]
-        .into_iter()
-        .find(|text| Line::raw(text).width() + 10 <= width);
-    let Some(text) = text else {
+    if Line::raw(&percent_only).width() + 10 > width {
         return Line::from(Span::styled(fit(&percent_only, width), style));
-    };
+    }
+    let text = percent_only;
     let filled = (usize::from(percent) * 7 + 50) / 100;
     let used = 10 + Line::raw(&text).width();
     Line::from(vec![
@@ -352,7 +351,7 @@ fn context_summary(observation: Option<&TokenUsageObservation>, width: usize) ->
 }
 
 fn summary_line(
-    target: &str,
+    target: Span<'static>,
     status: &str,
     title: &str,
     context: Line<'static>,
@@ -361,7 +360,7 @@ fn summary_line(
     style: Style,
 ) -> Line<'static> {
     let mut spans = vec![
-        Span::raw(format!("{} ", fit(target, 4))),
+        target,
         Span::styled(fit(status, 12), style),
         Span::raw(format!(
             " {} ",
@@ -371,6 +370,22 @@ fn summary_line(
     spans.extend(context.spans);
     spans.push(Span::raw(format!(" {} {}", fit(trailing.0, 8), trailing.1)));
     Line::from(spans)
+}
+
+fn selection_marker(selected: bool, editable: bool) -> Span<'static> {
+    let style = if !editable {
+        Style::default().fg(Color::Gray)
+    } else if selected {
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default()
+    };
+    Span::styled(
+        format!("{} ", fit(if selected { "[✓]" } else { "[ ]" }, 4)),
+        style,
+    )
 }
 
 fn fit(text: &str, width: usize) -> String {
@@ -776,6 +791,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         checked: &checked,
                         detail: &detail,
                         selected: selection.has(id),
+                        editable: !monitor,
                         expanded: expanded.as_deref() == Some(id),
                         token_usage: if error.is_none() && !stale {
                             token_usage.get(id)
@@ -791,7 +807,14 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             let table = Table::new(rows, [Constraint::Min(0)])
                 .header(
                     Row::new([Cell::from(summary_line(
-                        lang.text(Text::Target),
+                        Span::styled(
+                            format!("{} ", fit(lang.text(Text::Target), 4)),
+                            if monitor {
+                                Style::default().fg(Color::Gray)
+                            } else {
+                                Style::default()
+                            },
+                        ),
                         lang.text(Text::Status),
                         lang.text(Text::Title),
                         Line::raw(fit("Context", context_column_width(row_width))),
@@ -806,36 +829,54 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         .borders(Borders::ALL)
                         .title(lang.text(if count == 0 {
                             Text::Empty
+                        } else if monitor {
+                            Text::LockedTargets
                         } else {
                             Text::Threads
                         })),
                 )
                 .row_highlight_style(Style::default().bg(Color::DarkGray));
             frame.render_stateful_widget(table, areas[1], &mut table_state);
-            let footer = format!(
-                "{}\n{}\n{}",
-                lang.text(if monitor {
+            let mut footer: Vec<Line<'static>> = lang
+                .text(if monitor {
                     Text::MonitorKeys
                 } else {
                     Text::Keys
-                }),
+                })
+                .lines()
+                .map(|line| Line::raw(line.to_owned()))
+                .collect();
+            footer.push(Line::styled(
                 save_error
                     .as_deref()
-                    .unwrap_or_else(|| { lang.text(notice.unwrap_or(Text::Autosave)) }),
-                clean(
-                    connection_error
-                        .as_deref()
-                        .unwrap_or(lang.text(Text::Polling))
-                )
-            );
-            let footer = format!(
-                "{footer}\n{}",
-                clean(
-                    &logging::error()
-                        .map(|e| lang.log_error(&e))
-                        .unwrap_or_else(|| lang.text(Text::Logs).into())
-                )
-            );
+                    .unwrap_or_else(|| {
+                        lang.text(notice.unwrap_or(if monitor {
+                            Text::SelectionLocked
+                        } else {
+                            Text::Autosave
+                        }))
+                    })
+                    .to_owned(),
+                if save_error.is_some() {
+                    Style::default().fg(Color::Red)
+                } else if notice.is_some() {
+                    Style::default().fg(Color::Yellow)
+                } else if monitor {
+                    Style::default().fg(Color::Gray)
+                } else {
+                    Style::default()
+                },
+            ));
+            footer.push(Line::raw(clean(
+                connection_error
+                    .as_deref()
+                    .unwrap_or(lang.text(Text::Polling)),
+            )));
+            footer.push(Line::raw(clean(
+                &logging::error()
+                    .map(|e| lang.log_error(&e))
+                    .unwrap_or_else(|| lang.text(Text::Logs).into()),
+            )));
             frame.render_widget(Paragraph::new(footer), areas[2]);
         })?;
         if event::poll(Duration::from_millis(100))?
@@ -895,6 +936,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     table_state.select(Some(0));
                     changed = true;
                 }
+                KeyCode::Char('f' | 'ㄹ') => notice = Some(Text::SelectionLocked),
                 KeyCode::Char('r' | 'ㄱ') => {
                     logging::event("manual_refresh", json!({}));
                     next_refresh = Instant::now();
