@@ -240,6 +240,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
                 detail: r"D:\example\long-project-path\nested-directory\workspace",
                 selected: true,
                 expanded,
+                token_usage: None,
             },
             80,
             lang,
@@ -276,7 +277,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
         if selected == 0 {
             0
         } else if expanded {
-            3
+            4
         } else {
             1
         }
@@ -307,8 +308,10 @@ fn details_hidden_by_default_and_expand_beneath_session_in_both_languages() {
         assert!(collapsed.contains("한글 제목과 English title"));
         assert!(!collapsed.contains("mock-detail-id"));
         assert!(!collapsed.contains("D:\\example"));
+        assert!(!collapsed.contains(lang.text(Text::ContextWindow)));
         let expanded = render_sessions(true, lang, 0);
         assert!(expanded.contains("▼"));
+        assert!(expanded.contains(lang.text(Text::TokenNotReceived)));
         assert!(
             expanded
                 .lines()
@@ -319,7 +322,7 @@ fn details_hidden_by_default_and_expand_beneath_session_in_both_languages() {
         assert!(
             expanded
                 .lines()
-                .nth(2)
+                .nth(3)
                 .unwrap()
                 .starts_with(&format!("      {}: D:\\example", lang.text(Text::Detail)))
         );
@@ -347,4 +350,248 @@ fn wrapped_details_preserve_text_and_indent() {
         })
         .collect();
     assert_eq!(restored, original);
+}
+
+fn quota_fixture(used: i32, resets: i64) -> Value {
+    json!({"rateLimits":{"primary":{"usedPercent":used,"windowDurationMins":10080,"resetsAt":resets}}})
+}
+
+#[test]
+fn weekly_display_handles_unavailable_missing_expired_and_stale_values_in_both_languages() {
+    let now = DateTime::from_timestamp(1794990000, 0).unwrap();
+    let good = RateLimitUpdate {
+        result: Ok(serde_json::from_value(quota_fixture(9, 1794997718)).unwrap()),
+        checked: now,
+    };
+    let failed = RateLimitUpdate {
+        result: Err("unavailable".into()),
+        checked: now,
+    };
+    let absent = RateLimitUpdate {
+        result: Ok(serde_json::from_value(json!({"rateLimits":{}})).unwrap()),
+        checked: now,
+    };
+    let expired = RateLimitUpdate {
+        result: Ok(serde_json::from_value(quota_fixture(9, now.timestamp())).unwrap()),
+        checked: now,
+    };
+    for lang in [Language::Kor, Language::Eng] {
+        let text = weekly_lines(Some(&good), lang, now).join("\n");
+        assert!(text.contains("91%"));
+        assert!(text.contains("11/18 19:28 KST"));
+        assert!(weekly_lines(None, lang, now)[0].contains(lang.text(Text::Loading)));
+        assert!(weekly_lines(Some(&failed), lang, now)[0].contains(lang.text(Text::Unavailable)));
+        assert!(weekly_lines(Some(&absent), lang, now)[0].contains(lang.text(Text::NotProvided)));
+        for (update, at) in [
+            (&expired, now),
+            (&good, now + chrono::Duration::seconds(91)),
+        ] {
+            let text = weekly_lines(Some(update), lang, at).join("\n");
+            assert!(text.contains(lang.text(Text::Stale)));
+            assert!(!text.contains("91%"));
+        }
+    }
+}
+
+#[test]
+fn slow_quota_read_does_not_block_thread_monitoring() {
+    let harness = Harness::new();
+    let listener = listener(&harness.path);
+    let (pending, waiting) = mpsc::channel();
+    let (release, continue_quota) = mpsc::channel();
+    let server = thread::spawn(move || {
+        let mut quota_socket = accept(&listener);
+        let request = receive(&mut quota_socket, "account/rateLimits/read");
+        assert_eq!(request["params"], json!({"excludeResetCreditDetails":true}));
+        pending.send(()).unwrap();
+        let mut metadata_socket = accept(&listener);
+        read(&mut metadata_socket, false);
+        continue_quota.recv_timeout(WAIT).unwrap();
+        reply(&mut quota_socket, &request, quota_fixture(9, 1794997718));
+    });
+    let (commands, receiver) = mpsc::channel();
+    let (sender, results) = mpsc::channel();
+    let path = harness.path.clone();
+    let worker = thread::spawn(move || rate_limit_worker(path, receiver, sender));
+    commands.send(()).unwrap();
+    waiting.recv_timeout(WAIT).unwrap();
+    success(&harness.query(false), "Ready");
+    assert!(matches!(results.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    release.send(()).unwrap();
+    let quota = results.recv_timeout(WAIT).unwrap();
+    assert_eq!(
+        quota.result.unwrap().weekly_windows()[0]
+            .1
+            .remaining_percent(),
+        91
+    );
+    drop(commands);
+    worker.join().unwrap();
+    harness.finish();
+    server.join().unwrap();
+}
+
+#[test]
+fn quota_worker_reports_error_and_reconnects_without_mutating_methods() {
+    let dir = crate::storage::test_dir();
+    let path = dir.path().join("quota.sock");
+    let listener = listener(&path);
+    let server = thread::spawn(move || {
+        let mut ws = accept(&listener);
+        let request = receive(&mut ws, "account/rateLimits/read");
+        ws.send(Message::Text(
+            json!({"id":request["id"],"error":{"code":-1,"message":"temporarily unavailable"}})
+                .to_string()
+                .into(),
+        ))
+        .unwrap();
+        let mut recovered = accept(&listener);
+        let request = receive(&mut recovered, "account/rateLimits/read");
+        reply(&mut recovered, &request, quota_fixture(25, 1794997718));
+    });
+    let (commands, receiver) = mpsc::channel();
+    let (sender, results) = mpsc::channel();
+    let worker = thread::spawn(move || rate_limit_worker(path, receiver, sender));
+    commands.send(()).unwrap();
+    assert!(results.recv_timeout(WAIT).unwrap().result.is_err());
+    commands.send(()).unwrap();
+    assert_eq!(
+        results
+            .recv_timeout(WAIT)
+            .unwrap()
+            .result
+            .unwrap()
+            .weekly_windows()[0]
+            .1
+            .remaining_percent(),
+        75
+    );
+    drop(commands);
+    worker.join().unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn context_snapshots_are_scoped_to_rows_and_cleared_on_reconnect() {
+    let harness = Harness::new();
+    let listener = listener(&harness.path);
+    let server =
+        thread::spawn(move || {
+            let mut ws = accept(&listener);
+            let request = receive(&mut ws, "thread/read");
+            for id in ["mock-selected", "mock-unselected"] {
+                ws.send(Message::Text(json!({"method":"thread/tokenUsage/updated","params":{
+                "threadId":id,"turnId":"mock-turn","tokenUsage":{
+                    "last":{"inputTokens":1234,"outputTokens":56},"modelContextWindow":256000
+                }
+            }}).to_string().into())).unwrap();
+            }
+            reply(
+                &mut ws,
+                &request,
+                json!({"thread":{"id":"mock-selected","createdAt":0,"status":{"type":"idle"}}}),
+            );
+            receive(&mut ws, "thread/read");
+            ws.close(None).unwrap();
+            read(&mut accept(&listener), false);
+        });
+    let first = harness.query(false);
+    assert_eq!(first.token_usage.len(), 1);
+    assert_eq!(
+        first.token_usage["mock-selected"]
+            .usage
+            .model_context_window,
+        Some(256000)
+    );
+    let failed = harness.query(false);
+    assert!(failed.rows[0].1.is_err());
+    assert!(failed.token_usage.is_empty());
+    let recovered = harness.query(false);
+    success(&recovered, "Ready");
+    assert!(recovered.token_usage.is_empty());
+    harness.finish();
+    server.join().unwrap();
+}
+
+#[test]
+fn received_context_displays_capacity_and_last_request_separately() {
+    use crate::usage::{ThreadTokenUsage, TokenUsageBreakdown};
+    let observation = TokenUsageObservation {
+        usage: ThreadTokenUsage {
+            model_context_window: Some(256000),
+            last: TokenUsageBreakdown {
+                input_tokens: 1234,
+                output_tokens: 56,
+            },
+        },
+        received: DateTime::from_timestamp(1794990000, 0).unwrap(),
+    };
+    for lang in [Language::Kor, Language::Eng] {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                let row = session_row(
+                    SessionDisplay {
+                        id: "mock-context",
+                        title: "Context test",
+                        status: "Ready",
+                        checked: "15:13:37",
+                        detail: "D:\\example",
+                        selected: true,
+                        expanded: true,
+                        token_usage: Some(&observation),
+                    },
+                    100,
+                    lang,
+                    Style::default(),
+                );
+                frame.render_widget(Table::new([row], [Constraint::Min(0)]), frame.area());
+            })
+            .unwrap();
+        let text = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        for expected in ["256000 tokens", "1234", "56"] {
+            assert!(text.contains(expected));
+        }
+        assert!(!text.contains('%')); // No unsupported exact context percentage.
+        assert!(!text.contains(lang.text(Text::TokenNotReceived)));
+    }
+}
+
+#[test]
+fn quota_wrapping_preserves_long_bucket_labels_and_reset_times() {
+    let now = DateTime::from_timestamp(1794990000, 0).unwrap();
+    let update = RateLimitUpdate {
+        result: Ok(
+            serde_json::from_value(json!({"rateLimits":{},"rateLimitsByLimitId":{
+                "model":{"limitName":"A model with a long quota label 한글 이름","secondary":{
+                    "usedPercent":25,"windowDurationMins":10080,"resetsAt":1794997718
+                }}
+            }}))
+            .unwrap(),
+        ),
+        checked: now,
+    };
+    for lang in [Language::Kor, Language::Eng] {
+        let text = weekly_lines(Some(&update), lang, now).join("\n");
+        let lines = wrapped_lines(&text, 78, 0);
+        assert!(lines.len() > 1);
+        assert!(lines.iter().all(|line| line.width() <= 78));
+        let reconstructed: String = lines
+            .into_iter()
+            .map(|line| {
+                line.spans
+                    .into_iter()
+                    .map(|span| span.content.into_owned())
+                    .collect::<String>()
+            })
+            .collect();
+        assert_eq!(reconstructed, text);
+        assert!(reconstructed.ends_with("KST"));
+    }
 }

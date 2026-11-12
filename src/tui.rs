@@ -4,6 +4,7 @@ use crate::{
     logging,
     model::{Status, Thread, clean, seoul},
     selection::{Selection, monitor_rows},
+    usage::{AccountRateLimits, TokenUsageObservation},
 };
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
@@ -37,6 +38,65 @@ struct Update {
     loaded: Option<Vec<String>>,
     rows: Vec<(String, std::result::Result<Thread, String>, DateTime<Utc>)>,
     error: Option<String>,
+    token_usage: BTreeMap<String, TokenUsageObservation>,
+}
+struct RateLimitUpdate {
+    result: std::result::Result<AccountRateLimits, String>,
+    checked: DateTime<Utc>,
+}
+
+fn weekly_lines(
+    update: Option<&RateLimitUpdate>,
+    lang: Language,
+    now: DateTime<Utc>,
+) -> Vec<String> {
+    let prefix = lang.text(Text::Weekly);
+    let Some(update) = update else {
+        return vec![format!("{prefix}: {}", lang.text(Text::Loading))];
+    };
+    let Ok(limits) = &update.result else {
+        return vec![format!(
+            "{prefix}: {} | r {}",
+            lang.text(Text::Unavailable),
+            lang.text(Text::Refreshing)
+        )];
+    };
+    let windows = limits.weekly_windows();
+    if windows.is_empty() {
+        return vec![format!("{prefix}: {}", lang.text(Text::NotProvided))];
+    }
+    windows
+        .into_iter()
+        .map(|(label, window)| {
+            let label = clean(label);
+            if (now - update.checked).num_seconds() > 90
+                || window
+                    .resets_at
+                    .is_some_and(|reset| reset <= now.timestamp())
+            {
+                return format!(
+                    "{prefix} | {label}: {} | r {}",
+                    lang.text(Text::Stale),
+                    lang.text(Text::Refreshing)
+                );
+            }
+            let reset = window
+                .resets_at
+                .and_then(|reset| DateTime::from_timestamp(reset, 0))
+                .map(|time| {
+                    time.with_timezone(&seoul())
+                        .format("%m/%d %H:%M KST")
+                        .to_string()
+                })
+                .unwrap_or_else(|| lang.text(Text::NotProvided).into());
+            format!(
+                "{prefix} | {label}: {} {}% | {} {reset}",
+                lang.text(Text::Remaining),
+                window.remaining_percent(),
+                lang.text(Text::Resets)
+            )
+        })
+        .collect()
 }
 #[derive(Default)]
 struct Observation {
@@ -53,6 +113,7 @@ struct SessionDisplay<'a> {
     detail: &'a str,
     selected: bool,
     expanded: bool,
+    token_usage: Option<&'a TokenUsageObservation>,
 }
 
 // Keep one table row per session, even when its cell contains several detail lines.
@@ -77,6 +138,46 @@ fn session_row(
             &format!("{}: {}", lang.text(Text::Id), clean(session.id)),
             width,
         ));
+        if let Some(observation) = session.token_usage {
+            let capacity = observation
+                .usage
+                .model_context_window
+                .filter(|value| *value > 0)
+                .map(|value| format!("{value} tokens"))
+                .unwrap_or_else(|| lang.text(Text::NotProvided).into());
+            lines.extend(detail_lines(
+                &format!(
+                    "{}: {capacity} | {} {}",
+                    lang.text(Text::ContextWindow),
+                    lang.text(Text::Received),
+                    observation
+                        .received
+                        .with_timezone(&seoul())
+                        .format("%m/%d %H:%M:%S")
+                ),
+                width,
+            ));
+            lines.extend(detail_lines(
+                &format!(
+                    "{}: {} {} / {} {}",
+                    lang.text(Text::LastRequestTokens),
+                    lang.text(Text::Input),
+                    observation.usage.last.input_tokens,
+                    lang.text(Text::Output),
+                    observation.usage.last.output_tokens
+                ),
+                width,
+            ));
+        } else {
+            lines.extend(detail_lines(
+                &format!(
+                    "{}: {}",
+                    lang.text(Text::ContextWindow),
+                    lang.text(Text::TokenNotReceived)
+                ),
+                width,
+            ));
+        }
         lines.extend(detail_lines(
             &format!(
                 "{}: {}",
@@ -131,7 +232,11 @@ fn fit(text: &str, width: usize) -> String {
 }
 
 fn detail_lines(text: &str, width: usize) -> Vec<Line<'static>> {
-    let indent = width.saturating_sub(1).min(6);
+    wrapped_lines(text, width, 6)
+}
+
+fn wrapped_lines(text: &str, width: usize, indent: usize) -> Vec<Line<'static>> {
+    let indent = width.saturating_sub(1).min(indent);
     let available = width.saturating_sub(indent).max(1);
     let mut lines = Vec::new();
     let mut part = " ".repeat(indent);
@@ -190,6 +295,15 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
             }
             Ok(Update {
                 loaded,
+                token_usage: client
+                    .token_usage()
+                    .iter()
+                    .filter(|(id, _)| {
+                        rows.iter()
+                            .any(|(row_id, result, _)| row_id == *id && result.is_ok())
+                    })
+                    .map(|(id, usage)| (id.clone(), usage.clone()))
+                    .collect(),
                 rows,
                 error: None,
             })
@@ -207,6 +321,7 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
                 Update {
                     loaded: None,
                     rows: Vec::new(),
+                    token_usage: BTreeMap::new(),
                     error: Some(format!("{e:#}")),
                 }
             }
@@ -215,6 +330,38 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
             "refresh_end",
             json!({"elapsed_ms":started.elapsed().as_millis(),"loaded_count":update.loaded.as_ref().map(Vec::len),"read_count":update.rows.len(),"failed_count":update.rows.iter().filter(|(_,r,_)| r.is_err()).count(),"ok":update.error.is_none()}),
         );
+        if results.send(update).is_err() {
+            break;
+        }
+    }
+}
+
+// Account reads may involve a service round trip. Keep their connection and
+// 60-second polling independent from the 5-second thread metadata worker.
+fn rate_limit_worker(
+    path: PathBuf,
+    commands: mpsc::Receiver<()>,
+    results: mpsc::Sender<RateLimitUpdate>,
+) {
+    let mut client = None;
+    while commands.recv().is_ok() {
+        let result = (|| -> Result<AccountRateLimits> {
+            if client.is_none() {
+                client = Some(Client::connect(&path)?);
+            }
+            client.as_mut().unwrap().rate_limits()
+        })();
+        logging::event(
+            "quota_refresh",
+            json!({"ok":result.is_ok(),"weekly_windows":result.as_ref().ok().map(|limits| limits.weekly_windows().len()),"failure":result.as_ref().err().map(logging::failure)}),
+        );
+        if result.is_err() {
+            client = None;
+        }
+        let update = RateLimitUpdate {
+            result: result.map_err(|error| format!("{error:#}")),
+            checked: Utc::now(),
+        };
         if results.send(update).is_err() {
             break;
         }
@@ -239,7 +386,11 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     );
     let (commands, receiver) = mpsc::channel();
     let (sender, results) = mpsc::channel();
+    let (quota_commands, quota_receiver) = mpsc::channel();
+    let (quota_sender, quota_results) = mpsc::channel();
+    let quota_socket = socket.clone();
     std::thread::spawn(move || worker(socket, receiver, sender));
+    std::thread::spawn(move || rate_limit_worker(quota_socket, quota_receiver, quota_sender));
     enable_raw_mode()?;
     let _guard = ScreenGuard;
     execute!(io::stdout(), EnterAlternateScreen)?;
@@ -255,7 +406,20 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut save_error = None;
     let mut notice = None;
     let mut expanded: Option<String> = None;
+    let mut token_usage = BTreeMap::new();
+    let mut quota = None;
+    let mut quota_busy = false;
+    let mut next_quota_refresh = Instant::now();
     loop {
+        if !quota_busy && Instant::now() >= next_quota_refresh {
+            quota_commands.send(())?;
+            quota_busy = true;
+        }
+        while let Ok(update) = quota_results.try_recv() {
+            quota_busy = false;
+            next_quota_refresh = Instant::now() + Duration::from_secs(60);
+            quota = Some(update);
+        }
         if !busy && Instant::now() >= next_refresh {
             commands.send(Query {
                 candidates: !monitor,
@@ -267,6 +431,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             busy = false;
             next_refresh = Instant::now() + Duration::from_secs(5);
             connection_error = update.error;
+            token_usage = update.token_usage;
             if let Some(ids) = update.loaded {
                 loaded = ids.into_iter().collect();
             }
@@ -335,8 +500,19 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             }
         });
         terminal.draw(|frame| {
+            let mut quota_lines: Vec<_> = weekly_lines(quota.as_ref(), lang, now)
+                .into_iter()
+                .flat_map(|line| {
+                    wrapped_lines(&line, frame.area().width.saturating_sub(2) as usize, 0)
+                })
+                .collect();
+            let max_quota_lines = frame.area().height.saturating_sub(13).max(1) as usize;
+            if quota_lines.len() > max_quota_lines {
+                quota_lines.truncate(max_quota_lines - 1);
+                quota_lines.push(Line::raw(lang.text(Text::MoreUsage)));
+            }
             let areas = Layout::vertical([
-                Constraint::Length(4),
+                Constraint::Length((4 + quota_lines.len()).min(u16::MAX as usize) as u16),
                 Constraint::Min(2),
                 Constraint::Length(5),
             ])
@@ -360,8 +536,10 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             } else {
                 Text::SelectionGuide
             });
+            let mut heading_lines = vec![Line::raw(heading), Line::raw(guide)];
+            heading_lines.extend(quota_lines);
             frame.render_widget(
-                Paragraph::new(format!("{heading}\n{guide}"))
+                Paragraph::new(UiText::from(heading_lines))
                     .block(Block::default().borders(Borders::ALL)),
                 areas[0],
             );
@@ -432,6 +610,11 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         detail: &detail,
                         selected: selection.has(id),
                         expanded: expanded.as_deref() == Some(id),
+                        token_usage: if error.is_none() && !stale {
+                            token_usage.get(id)
+                        } else {
+                            None
+                        },
                     },
                     row_width,
                     lang,
@@ -548,6 +731,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 KeyCode::Char('r') => {
                     logging::event("manual_refresh", json!({}));
                     next_refresh = Instant::now();
+                    next_quota_refresh = Instant::now();
                 }
                 KeyCode::Char(' ') => {
                     if monitor {

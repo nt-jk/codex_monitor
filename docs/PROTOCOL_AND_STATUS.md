@@ -64,6 +64,17 @@ Rust TUI / Rust API layer
 
 ## 4. 변경 알림과 갱신 전략
 
+### 주간 한도 및 컨텍스트 (2026-11-12 추가)
+
+- 조회 메서드 `account/rateLimits/read`를 허용 목록에 추가했다. 요청은 `{excludeResetCreditDetails:true}`만 허용하며 reset-credit 상세 조회와 실험 노출 capability는 요청하지 않는다. `account/read`, 로그인/로그아웃, 한도 초기화 credit 소비 등은 호출하지 않는다. 로컬 데몬이 계정 서비스 정보를 가져올 수 있는 조회이며 별도 LLM 추론 요청은 하지 않는다.
+- 응답의 `rateLimits`와 선택적 `rateLimitsByLimitId`에서 버킷별 `primary`/`secondary`를 읽는다. `usedPercent`, `windowDurationMins`, `resetsAt`만 사용하고 `windowDurationMins == 10080`인 창만 주간으로 표시한다. primary/secondary 순서를 고정해서 해석하지 않는다. 멀티 버킷이 있으면 이를 우선하며 없는 주간 한도를 0% 사용으로 만들지 않는다.
+- 남은 비율은 `max(0, 100-usedPercent)`, 초기화 시각은 Unix 초 → KST로 표시한다. 음수 사용률/잘못된 응답은 오류 처리한다. 90초 이상 지난 응답 또는 초기화 시각을 지난 창은 잔여 비율 대신 갱신 지연으로 표시한다. 서비스가 한도 데이터를 제공하지 않는 경우와 API 오류를 구분한다. 잔여 비율 자체로 서비스의 요청 허가 여부를 판단하지 않는다.
+- TUI에서만 별도 읽기 연결/worker로 시작 시 1회 및 완료 후 60초 간격 조회하며 r은 두 조회 작업을 갱신한다. 주간 API가 느리거나 실패해도 기존 5초 세션 조회 worker는 계속 동작한다. 실패 후 다음 조회에서 해당 연결만 재접속한다. 기본 `info`/`list` CLI는 추가 계정 조회를 하지 않는다.
+- `thread/tokenUsage/updated` 알림의 `threadId`, `turnId`, `tokenUsage.last.inputTokens/outputTokens`, `tokenUsage.modelContextWindow`를 해석한다. 요청 응답 대기 중 수신한 알림만 사용하며 알림을 얻기 위한 start/resume/fork/구독 상태 변경을 하지 않는다. 알림이 없는 현재 읽기 전용 연결에서는 값이 미수신일 수 있다.
+- 컨텍스트 한도와 최근 요청 입력·출력은 별개로 표시한다. 누적 `total`은 컨텍스트 점유량 계산에 사용하지 않으며 정확한 점유율/남은 %를 만들어내지 않는다. null/0 한도는 미제공, 알림 없음은 정보 미수신으로 표시한다. 값은 마지막 수신 시각을 붙여 메모리에만 유지한다. 스냅샷은 Thread ID별 최대 1000개로 제한하고 화면 대상 ID에만 전달하며 연결 교체/읽기 오류 시 현재 값으로 재사용하지 않는다.
+- 기존 Windows 소켓 상대 검증과 요청 제한을 유지한다. `thread/read`는 `includeTurns:false`만 허용한다. 서버가 승인을 요청해도 응답하지 않는다. 추가 로그는 조회 메서드·성공/실패 분류·주간 창 개수·토큰 알림 수신 Thread ID뿐이며 계정 ID/메일/한도 응답 원문/대화는 기록하지 않는다. 저장 경로는 기존 EXE 옆 data/logs만 사용한다.
+- 실제 0.167.1: 주간 창이 primary에 반환됨(10080분, 당시 사용 9%, 초기화 2026-11-18 19:28:38 KST). 두 Loaded Thread의 메타데이터에는 tokenUsage/modelContextWindow가 없고 알림도 미수신이었다. 컨텍스트 숫자 수신·표시는 모의 데이터 시험 결과와 구분한다.
+
 공식 TUI는 `thread/status/changed`, `turn/started`, `thread/closed`, `thread/name/updated` 등 알림을 반영한다. 해당 메서드 이름과 세션 구독 조건은 0.167.0에서 확인한다.
 
 **첫 릴리즈**: 적정 간격의 메타데이터 조회(예: 수 초 간격, 아직 미확정)로 안전하게 시작. 서버와 CLI에 부하나 상태 변화가 없는지 테스트.  

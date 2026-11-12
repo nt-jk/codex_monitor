@@ -1,9 +1,13 @@
-use crate::{logging, model::Thread};
+use crate::{
+    logging,
+    model::Thread,
+    usage::{AccountRateLimits, TokenUsageNotification, TokenUsageObservation},
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io::{Read, Write},
     path::PathBuf,
     time::{Duration, Instant},
@@ -32,6 +36,7 @@ pub struct Client<S: Read + Write = Socket> {
     ws: WebSocket<S>,
     next_id: u64,
     pub metadata: Value,
+    token_usage: BTreeMap<String, TokenUsageObservation>,
 }
 
 impl Client<Socket> {
@@ -63,6 +68,7 @@ impl Client<Socket> {
             ws,
             next_id: 0,
             metadata: Value::Null,
+            token_usage: BTreeMap::new(),
         };
         client.initialize()?;
         logging::event(
@@ -124,7 +130,11 @@ impl<S: Read + Write> Client<S> {
         ensure!(
             matches!(
                 method,
-                "initialize" | "thread/loaded/list" | "thread/read" | "thread/list"
+                "initialize"
+                    | "thread/loaded/list"
+                    | "thread/read"
+                    | "thread/list"
+                    | "account/rateLimits/read"
             ),
             "Read-only method allowlist rejected {method}"
         );
@@ -132,6 +142,18 @@ impl<S: Read + Write> Client<S> {
             ensure!(
                 params.get("useStateDbOnly") == Some(&Value::Bool(true)),
                 "Stored listing requires useStateDbOnly:true"
+            );
+        }
+        if method == "thread/read" {
+            ensure!(
+                params.get("includeTurns") == Some(&Value::Bool(false)),
+                "Thread reads require includeTurns:false"
+            );
+        }
+        if method == "account/rateLimits/read" {
+            ensure!(
+                params == json!({"excludeResetCreditDetails":true}),
+                "Quota reads must skip reset-credit details and experiment capabilities"
             );
         }
         self.next_id += 1;
@@ -156,6 +178,10 @@ impl<S: Read + Write> Client<S> {
                         response.get("method").is_none() || response.get("id").is_none(),
                         "Unexpected server request; refusing to participate"
                     );
+                    if response.get("method").is_some() {
+                        self.notification(&response);
+                        continue;
+                    }
                     if response.get("id") != Some(&json!(id)) {
                         if response.get("id").is_some() {
                             logging::event(
@@ -185,6 +211,51 @@ impl<S: Read + Write> Client<S> {
                 _ => {}
             }
         }
+    }
+    fn notification(&mut self, message: &Value) {
+        if message["method"] != "thread/tokenUsage/updated" {
+            return;
+        }
+        let notification =
+            serde_json::from_value::<TokenUsageNotification>(message["params"].clone());
+        match notification {
+            Ok(notification)
+                if !notification.thread_id.is_empty() && !notification.turn_id.is_empty() =>
+            {
+                // One snapshot per thread, bounded even if unrelated events arrive.
+                if self.token_usage.len() >= 1000
+                    && !self.token_usage.contains_key(&notification.thread_id)
+                {
+                    self.token_usage.pop_first();
+                }
+                self.token_usage.insert(
+                    notification.thread_id.clone(),
+                    TokenUsageObservation {
+                        usage: notification.token_usage,
+                        received: chrono::Utc::now(),
+                    },
+                );
+                logging::event(
+                    "token_usage_received",
+                    json!({"thread_id":notification.thread_id.chars().take(128).collect::<String>()}),
+                );
+            }
+            _ => logging::event("token_usage_invalid", json!({})),
+        }
+    }
+    pub fn token_usage(&self) -> &BTreeMap<String, TokenUsageObservation> {
+        &self.token_usage
+    }
+    pub fn rate_limits(&mut self) -> Result<AccountRateLimits> {
+        self.supported()?;
+        let response = self.request(
+            "account/rateLimits/read",
+            json!({"excludeResetCreditDetails":true}),
+        )?;
+        let limits: AccountRateLimits =
+            serde_json::from_value(response).context("Invalid account rate-limit response")?;
+        limits.validate()?;
+        Ok(limits)
     }
     pub fn read_thread(&mut self, id: &str) -> Result<Thread> {
         let result = self.read_thread_inner(id);
@@ -270,6 +341,7 @@ mod tests {
                 ws,
                 next_id: 0,
                 metadata: json!({"userAgent":"codex/0.167.0"}),
+                token_usage: BTreeMap::new(),
             },
             worker,
         )
@@ -349,8 +421,132 @@ mod tests {
     #[test]
     fn rejects_mutations_and_unsafe_stored_before_network_write() {
         let (mut client, worker) = mock(|_| {});
-        assert!(client.request("thread/resume", json!({})).is_err());
+        for method in [
+            "thread/start",
+            "thread/resume",
+            "thread/fork",
+            "turn/start",
+            "turn/interrupt",
+            "thread/delete",
+            "thread/archive",
+            "thread/readState/update",
+            "account/rateLimitResetCredit/consume",
+            "account/login/start",
+            "account/logout",
+        ] {
+            assert!(
+                client.request(method, json!({})).is_err(),
+                "Must reject {method}"
+            );
+        }
         assert!(client.request("thread/list", json!({})).is_err());
+        assert!(
+            client
+                .request(
+                    "thread/read",
+                    json!({"threadId":"mock","includeTurns":true})
+                )
+                .is_err()
+        );
+        assert!(
+            client
+                .request(
+                    "account/rateLimits/read",
+                    json!({"supportsLunaReserve":true})
+                )
+                .is_err()
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn quota_reads_use_safe_params_and_errors_are_not_zero_usage() {
+        let (mut client, worker) = mock(|mut ws| {
+            let req = receive(&mut ws);
+            assert_eq!(req["method"], "account/rateLimits/read");
+            assert_eq!(req["params"], json!({"excludeResetCreditDetails":true}));
+            reply(
+                &mut ws,
+                req["id"].clone(),
+                json!({
+                    "rateLimits":{"primary":{"usedPercent":9,"windowDurationMins":10080,"resetsAt":1794997718}},
+                    "accountId":"not-stored", "rateLimitUpsell":{"private":"ignored"}
+                }),
+            );
+            let req = receive(&mut ws);
+            ws.send(Message::Text(
+                json!({"id":req["id"],"error":{"code":-32601,"message":"unsupported"}})
+                    .to_string()
+                    .into(),
+            ))
+            .unwrap();
+            let req = receive(&mut ws);
+            reply(&mut ws, req["id"].clone(), json!({}));
+        });
+        let limits = client.rate_limits().unwrap();
+        assert_eq!(limits.weekly_windows()[0].1.remaining_percent(), 91);
+        assert!(client.rate_limits().is_err());
+        assert!(client.rate_limits().is_err());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn token_notifications_use_thread_id_and_last_request_not_cumulative_usage() {
+        let (mut client, worker) = mock(|mut ws| {
+            let req = receive(&mut ws);
+            assert_eq!(req["method"], "thread/loaded/list");
+            for (thread_id, input) in [("mock-a", 100), ("mock-b", 200), ("mock-a", 300)] {
+                ws.send(Message::Text(
+                    json!({"method":"thread/tokenUsage/updated","params":{
+                        "threadId":thread_id,"turnId":"mock-turn","tokenUsage":{
+                            "last":{"inputTokens":input,"outputTokens":12},
+                            "total":{"inputTokens":999999,"totalTokens":1000000},
+                            "modelContextWindow":256000
+                        }
+                    }})
+                    .to_string()
+                    .into(),
+                ))
+                .unwrap();
+            }
+            ws.send(Message::Text(json!({"method":"thread/tokenUsage/updated","params":{
+                "threadId":"mock-bad","turnId":"mock-turn","tokenUsage":{"last":{"inputTokens":-1,"outputTokens":0}}
+            }}).to_string().into())).unwrap();
+            reply(
+                &mut ws,
+                req["id"].clone(),
+                json!({"data":["mock-a"],"nextCursor":null}),
+            );
+        });
+        assert_eq!(client.loaded_ids().unwrap(), ["mock-a"]);
+        assert_eq!(client.token_usage().len(), 2);
+        assert_eq!(client.token_usage()["mock-a"].usage.last.input_tokens, 300);
+        assert_eq!(client.token_usage()["mock-b"].usage.last.input_tokens, 200);
+        assert_eq!(
+            client.token_usage()["mock-a"].usage.model_context_window,
+            Some(256000)
+        );
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn usage_notifications_never_answer_server_initiated_requests() {
+        let (mut client, worker) = mock(|mut ws| {
+            receive(&mut ws);
+            ws.send(Message::Text(
+                json!({"id":42,"method":"item/commandExecution/requestApproval","params":{}})
+                    .to_string()
+                    .into(),
+            ))
+            .unwrap();
+        });
+        assert!(
+            client
+                .loaded_ids()
+                .unwrap_err()
+                .to_string()
+                .contains("refusing to participate")
+        );
         worker.join().unwrap();
     }
     #[test]
