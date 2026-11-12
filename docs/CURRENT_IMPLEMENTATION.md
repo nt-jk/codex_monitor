@@ -122,3 +122,12 @@ Codex 내부 파일을 직접 열거나 수정하는 코드는 없다. 서버 �
 - 이벤트 구독, 검색 UI, 별칭 편집, Stored 후보 선택은 미구현. 현재는 Loaded 후보 선택과 5초 폴링이다.
 
 빌드 산출물과 공식 소스 확인용 임시 다운로드는 기존 `.gitignore`의 `target/` 아래에만 생성한다. Cargo.lock은 앱의 재현 가능한 의존성 선택을 위해 추적 대상이다.
+## 2026-11-12 처음 사용하는 사람을 위한 TUI 안내
+
+- 화면을 `① 모니터링할 세션 선택` / `② 선택한 세션 모니터링`으로 구분하고, 상단에 체크 의미와 다음 행동을 항상 표시한다. 체크 열 제목은 `대상`이다. 한국어/영어 모두 적용.
+- 선택 0개에서 Enter를 누르면 선택 화면에 머물며 Space로 하나 이상 선택하도록 안내한다. 이 경우 로그는 `monitor_blocked {reason:no_selection}`을 기록한다.
+- 모니터에서는 Space가 선택을 해제하지 않는다. Esc로 선택 화면에 돌아가 변경하도록 안내하여 행이 갑자기 사라지는 동작을 없앴다. 날짜 필터 f는 선택 화면에서만 동작하며, 화면별 키 안내를 분리했다. 선택 자동 저장/복원, CLI 옵션, 상태 색상은 유지한다.
+- API 메서드·요청/응답 필드·오류 처리 변경 없음. 뷰어 안내와 키 처리만 변경했으며 새 데몬 쓰기 동작은 없다.
+- 검증: `cargo test --locked` 21개 통과, `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` 통과. 기존 `target/release` EXE 접근 거부로 기본 릴리스 빌드는 실패했으며 실행 중인 프로그램은 종료하지 않았다. `cargo build --release --locked --target-dir target/build-onboarding` 성공.
+- 새 릴리스 EXE 복사본을 격리 폴더에서 PTY로 실행. 존재하지 않는 시험 소켓과 가짜 선택 JSON만 사용하여 한국어 빈 선택 Enter 진입 방지, 선택 1개 Enter 진입, Space 후 행 유지와 안내, Esc 복귀, q 종료, 저장 선택 유지 확인. 영어 화면 안내/모니터 진입/Space 행 유지/q 종료도 확인. 실제 데몬 연결과 상태 갱신은 이번 UI 변경 시험에서 재검증하지 않음.
+- 새 실행 명령: `.\target\build-onboarding\release\codex-session-probe.exe`. 해당 EXE는 자신의 폴더 아래 data/logs를 사용하므로 기존 실행 파일 옆 선택 데이터와 분리된다.

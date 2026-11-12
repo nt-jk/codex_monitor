@@ -147,6 +147,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut next_refresh = Instant::now();
     let mut connection_error = None;
     let mut save_error = None;
+    let mut notice = None;
     loop {
         if !busy && Instant::now() >= next_refresh {
             commands.send(Query {
@@ -218,7 +219,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             .count();
         terminal.draw(|frame| {
             let areas = Layout::vertical([
-                Constraint::Length(3),
+                Constraint::Length(4),
                 Constraint::Min(2),
                 Constraint::Length(5),
             ])
@@ -237,8 +238,14 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     String::new()
                 }
             );
+            let guide = lang.text(if monitor {
+                Text::MonitorGuide
+            } else {
+                Text::SelectionGuide
+            });
             frame.render_widget(
-                Paragraph::new(heading).block(Block::default().borders(Borders::ALL)),
+                Paragraph::new(format!("{heading}\n{guide}"))
+                    .block(Block::default().borders(Borders::ALL)),
                 areas[0],
             );
             let display: Vec<_> = if monitor {
@@ -311,7 +318,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             let table = Table::new(
                 rows,
                 [
-                    Constraint::Length(3),
+                    Constraint::Length(4),
                     Constraint::Length(12),
                     Constraint::Percentage(28),
                     Constraint::Length(36),
@@ -321,7 +328,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             )
             .header(
                 Row::new([
-                    "",
+                    lang.text(Text::Target),
                     lang.text(Text::Status),
                     lang.text(Text::Title),
                     lang.text(Text::Id),
@@ -343,8 +350,14 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             frame.render_stateful_widget(table, areas[1], &mut table_state);
             let footer = format!(
                 "{}\n{}\n{}",
-                lang.text(Text::Keys),
-                save_error.as_deref().unwrap_or(lang.text(Text::Autosave)),
+                lang.text(if monitor {
+                    Text::MonitorKeys
+                } else {
+                    Text::Keys
+                }),
+                save_error
+                    .as_deref()
+                    .unwrap_or_else(|| { lang.text(notice.unwrap_or(Text::Autosave)) }),
                 clean(
                     connection_error
                         .as_deref()
@@ -378,18 +391,25 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     (table_state.selected().unwrap_or(0) + count - 1) % count,
                 )),
                 KeyCode::Enter => {
-                    logging::event("screen", json!({"mode":"monitor"}));
-                    monitor = true;
-                    table_state.select(Some(0));
-                    next_refresh = Instant::now();
+                    if selection.selected_threads.is_empty() {
+                        notice = Some(Text::ChooseFirst);
+                        logging::event("monitor_blocked", json!({"reason":"no_selection"}));
+                    } else if !monitor {
+                        logging::event("screen", json!({"mode":"monitor"}));
+                        monitor = true;
+                        notice = None;
+                        table_state.select(Some(0));
+                        next_refresh = Instant::now();
+                    }
                 }
                 KeyCode::Esc => {
                     logging::event("screen", json!({"mode":"selection"}));
                     monitor = false;
+                    notice = None;
                     table_state.select(Some(0));
                     next_refresh = Instant::now();
                 }
-                KeyCode::Char('f') => {
+                KeyCode::Char('f') if !monitor => {
                     selection.list_filter = selection.list_filter.next();
                     table_state.select(Some(0));
                     changed = true;
@@ -400,20 +420,14 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 }
                 KeyCode::Char(' ') => {
                     if monitor {
-                        if let Some(index) = table_state.selected() {
-                            logging::event(
-                                "selection_toggle",
-                                json!({"thread_id":selection.selected_threads[index].thread_id,"selected":false}),
-                            );
-                            selection.selected_threads.remove(index);
-                            changed = true;
-                        }
+                        notice = Some(Text::EditSelection);
                     } else if let Some(t) = table_state
                         .selected()
                         .and_then(|i| candidates.get(i))
                         .and_then(|id| threads.get(*id))
                     {
                         selection.toggle(t);
+                        notice = None;
                         logging::event(
                             "selection_toggle",
                             json!({"thread_id":t.id.chars().take(128).collect::<String>(),"selected":selection.has(&t.id)}),
