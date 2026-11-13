@@ -286,6 +286,7 @@ struct ScreenGuard;
 struct SessionDisplay<'a> {
     id: &'a str,
     title: &'a str,
+    dimmed: bool,
     status: &'a str,
     checked: &'a str,
     detail: &'a str,
@@ -367,6 +368,15 @@ fn session_row(
         width,
         style,
     );
+    // 부모가 현재 대상 목록 밖인 하위는 제목만 약하게 표시합니다.
+    // 포커스 배경 위에서는 대비를 높이고 상태/Context/체크 색은 보존합니다.
+    if session.dimmed {
+        summary.spans[2].style = Style::default().fg(if session.focused {
+            Color::Gray
+        } else {
+            Color::DarkGray
+        });
+    }
     // 요약 끝의 빈 칸까지 채워 포커스 배경이 요약 줄 전체 폭을 덮도록 합니다.
     summary
         .spans
@@ -824,7 +834,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut loaded = HashSet::new();
     let mut monitor = false;
     let mut collapsed = HashSet::new();
-    let mut grouped = true;
+    let mut grouped = false;
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut busy = false;
     let mut next_refresh = Instant::now();
@@ -1069,6 +1079,8 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     SessionDisplay {
                         id,
                         title: &title,
+                        dimmed: thread.and_then(Thread::parent_id)
+                            .is_some_and(|parent| !tree_ids.iter().any(|id| id == parent)),
                         status: match status {
                             "Unavailable" => lang.text(Text::Unavailable),
                             "Stale" => lang.text(Text::Stale),

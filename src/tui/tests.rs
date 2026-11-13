@@ -93,6 +93,7 @@ fn role_badges_and_updated_column_fit_grouped_and_flat_rows() {
                         let title = tree_title(row, Some(t), &t.title(), &HashSet::new(), lang);
                         session_row(
                             SessionDisplay {
+                                dimmed: false,
                                 id: &row.id,
                                 title: &title,
                                 status: "Ready",
@@ -419,6 +420,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
     let row = |id, title, expanded| {
         session_row(
             SessionDisplay {
+                dimmed: false,
                 id,
                 title,
                 status: "Working",
@@ -750,6 +752,7 @@ fn received_context_displays_capacity_and_last_request_separately() {
                 .draw(|frame| {
                     let row = session_row(
                         SessionDisplay {
+                            dimmed: false,
                             id: "mock-context",
                             title: "Context test",
                             status: "Ready",
@@ -927,6 +930,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
             let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 2)).unwrap();
             let row = session_row(
                 SessionDisplay {
+                    dimmed: false,
                     id: "hidden-thread-id",
                     title: "Title",
                     status: "Ready",
@@ -1023,6 +1027,7 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
             let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 3)).unwrap();
             let row = session_row(
                 SessionDisplay {
+                    dimmed: false,
                     id: "mock",
                     title: "Title",
                     status: "Working",
@@ -1198,6 +1203,7 @@ fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
                 };
                 let row = session_row(
                     SessionDisplay {
+                        dimmed: false,
                         id: &thread.id,
                         title: "Settings test",
                         status: "Inactive",
@@ -1297,4 +1303,53 @@ fn settings_hide_unavailable_values_and_keep_unknown_effort_neutral() {
             .to_string()
             .ends_with("Effort: 미제공")
     );
+}
+
+#[test]
+fn missing_parent_title_is_subdued_without_hiding_status_or_selection() {
+    for focused in [false, true] {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 1)).unwrap();
+        let row = session_row(
+            SessionDisplay {
+                id: "child",
+                title: "[Sub] Child",
+                dimmed: true,
+                status: "Ready",
+                checked: "15:21:52",
+                detail: "",
+                settings: None,
+                selected: true,
+                focused,
+                editable: true,
+                expanded: false,
+                token_usage: None,
+            },
+            100,
+            Language::Eng,
+            Style::default().fg(Color::Cyan),
+        );
+        terminal
+            .draw(|frame| {
+                frame.render_widget(Table::new([row], [Constraint::Min(0)]), frame.area());
+            })
+            .unwrap();
+        let cells = &terminal.backend().buffer().content;
+        let title = cells.iter().find(|c| c.symbol() == "S").unwrap();
+        assert_eq!(
+            title.fg,
+            if focused {
+                Color::Gray
+            } else {
+                Color::DarkGray
+            }
+        );
+        assert_eq!(
+            cells.iter().find(|c| c.symbol() == "R").unwrap().fg,
+            Color::Cyan
+        );
+        assert_eq!(
+            cells.iter().find(|c| c.symbol() == "✓").unwrap().fg,
+            Color::Cyan
+        );
+    }
 }

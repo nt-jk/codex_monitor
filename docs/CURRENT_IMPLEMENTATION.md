@@ -296,3 +296,12 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 - 자동 검증 추가: 4단계 트리에서 그룹 해제/복귀/접기/펼치기 200회 반복 시 대상 순서, 선택하지 않은 형제 제외, 가장 가까운 표시 조상 포커스와 접힘 집합 보존을 검증했다. 한/영 60·80·120열의 실제 TestBackend 렌더링에서 메인/하위 배지와 갱신 열이 함께 보이는지 검증했다. cargo test --locked는 62개 통과/실데몬 전용 2개 ignored, cargo fmt --all --check, git diff --check, cargo clippy --all-targets --locked -- -D warnings, cargo build --release --locked 성공. 이번 후속 변경은 테스트/검증 기록이며 API 계약·실행 동작 추가 변경은 없다.
 - 별도 Windows Terminal은 CLI로 격리 EXE 실행을 시도했으나 화면 접근 도구의 창/앱 목록에 노출되지 않았고 해당 복사본 로그도 비어 있어 정상 기동/육안 확인을 통과로 판정하지 않았다. computer-use 스킬의 guidance.md에는 "Do not automate terminal applications" 제한도 있어 UI 입력을 시도하지 않았다. 시험용 EXE 프로세스만 경로와 PID를 확인하여 정리하고 기존 Windows Terminal/Codex 프로세스는 유지했다. 영어 추가 PTY 생성도 도구의 pwsh 프로세스 생성 단계 os error 5로 실패하여 영어 실키 입력 결과로 계산하지 않았다. 보안 설정 변경은 없었다.
 - 남은 검증: Windows Terminal의 실제 화면 확인, 실제 다단계 자손 입력(모의 4단계는 통과), 330초를 넘는 장시간 부하, Codex 내부 파일 쓰기 전체 감사. 이번 시험에서 확인한 범위를 위와 같이 한정한다.
+
+
+## 2026-11-13 그룹 보기 기본 꺼짐 및 부모 없는 하위 표시
+
+- 시작 시 그룹 보기를 꺼짐으로 변경했다. g/ㅎ로 켜면 기존 참고 부모와 트리를 표시하며, 실행 중 Tab/갱신에서는 유지하고 재실행 시 꺼짐으로 초기화한다. README도 현재 기본값으로 갱신했다. 앞 절의 기본 켜짐 기록은 이전 동작이다.
+- 부모 ID가 있지만 현재 화면의 대상 ID 목록에 부모가 없는 하위 세션은 제목만 DarkGray로 표시한다. 포커스가 있으면 Gray로 대비를 높인다. 참고 부모를 표시하는 그룹 보기에서도 같은 기준이며, 상태·Context·체크·갱신과 상세 색상은 보존한다. 부모 ID 자체가 없는 메인이나 관계를 알 수 없는 세션은 약하게 표시하지 않는다. CLI 종료 여부를 판정하는 기능은 아니다.
+- 로컬 표시 입력에 dimmed bool을 추가했다. 현재 대상 목록과 서버의 부모 ID로 계산하며, 선택 데이터·원본 제목은 수정하지 않는다. RPC 요청/응답 필드, 오류 처리, 부모 메타데이터 조회 및 저장 경로는 기존과 동일하고 추가 API/파일 저장은 없다.
+- 자동 검증: cargo test --locked 63개 통과, 실데몬 전용 2개 ignored. 렌더링 시험으로 비포커스/포커스의 제목 색과 상태·선택 색 보존을 확인했다. cargo fmt --all --check, git diff --check, cargo clippy --all-targets --locked -- -D warnings, cargo build --release --locked 성공.
+- 실제 PTY: target/group-default-qa의 격리 복사본에서 시작 시 참고 부모 없는 평면 목록, g로 참고 부모/트리 표시, 직접 한 개 선택 후 Tab 모니터에서도 켜짐 유지, g로 끄기 및 q 종료, 재실행 후 평면 목록을 확인했다. 기본 실행 파일 옆 선택 파일은 사용하지 않았다. 실제 Windows Terminal의 색상 육안 확인은 미검증이며 색상은 TestBackend로 검증했다.
