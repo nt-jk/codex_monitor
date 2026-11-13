@@ -185,3 +185,13 @@ thread/turns/list를 조회 허용 목록에 추가했다. threadId/cursor/limit
 - 실제 수신 알림은 최대 128개로 제한하고 thread/turn 식별자를 대조한다. error.willRetry, 동기 hook, autoApprovalReview, safetyBuffering, verification, goal, MCP startup, environment 연결 알림만 해석한다. 종료 상태는 이전 시작을 대체하고 30초 지난 알림은 현재 표시하지 않는다. 구독/start/resume을 추가하지 않으므로 모든 이벤트 수신은 보장하지 않는다. 서버 요청에는 응답하지 않고 기존대로 조회 오류 처리한다.
 - 메타데이터 오류/지연이면 확정 대기 및 현재 활동을 숨긴다. 항목은 조회 주기 3배(30/90초), 큐는 90초 초과 시 현재 표시를 숨긴다. 추가 조회 오류를 기본 세션 상태 오류로 바꾸지 않는다. 빈 정상 조회/부분 조회/미수신/오류를 구별한다.
 - 세션 아래 추가 행과 Enter 상세에만 정보를 추가하고 기존 CLI info/list·선택 JSON 형식은 유지한다. 로그는 기존 EXE 옆 logs에 메서드·결과·소요 시간만 남긴다. 질문/본문/원시 응답을 디스크에 저장하지 않는다. 선택·필터·별칭 저장 이외의 작업 제어 API는 추가하지 않았다.
+
+
+## 2026-11-13 질문 대기와 답변 완료 판정
+
+- 기존 thread/items/list 및 최신 full thread/turns/list 응답의 `agentMessage.id`, `questions[]`와 `userMessage.content[]`의 text를 사용한다. 신규 RPC·구독·상태 변경은 없다. 요청 필드·8 MiB 응답 한도·최대 3페이지·미지원 메서드에만 full 호환 조회하는 조건은 유지한다.
+- 비동기 질문 식별자는 JSON.stringify와 같은 compact JSON 문자열 `["request_user_input_async", messageId, questionIndex]`다. userMessage text 전체가 `<send_user_message_question_reply>`와 닫는 태그로 감싼 JSON 배열인 경우에만 `questionItemId`와 문자열 `answer`를 검증한다. 개별 질문 ID 또는 구형 클라이언트의 message ID가 일치하면 현재 대기에서 제외한다. 제목 유사도·후속 일반 문장·assistant/tool 본문으로 답변을 추측하지 않는다.
+- answered_question_ids는 content JSON 배열을 받아 답변 ID 집합을 반환한다. 답변 본문은 보관·출력·로그 기록하지 않는다. ID는 비어 있지 않고 512바이트 이하, 한 스냅샷의 고유 답변 ID는 최대 300개다. 인식한 envelope의 JSON/ID/answer 형식 오류나 한도 초과는 추가 조회 오류로 전달해 잘린 답변 목록을 대기로 오인하지 않는다. 일반 메시지는 빈 집합이다. API 본문·계정 정보의 파일 저장은 추가하지 않았다.
+- 최신 진행 턴과 Active 메타데이터가 모두 유효할 때, 답변과 매칭되지 않은 질문은 목록에 `질문 대기 중 (N개)`와 상세 본문/선택지로 표시한다. 매칭된 질문은 현재 목록/상세에서 제거한다. waitingOnUserInput 플래그는 `질문 대기 중`으로 표시하며 이 경우 비동기 질문 요약을 중복하지 않는다. 승인 플래그와 공식 Status 매핑은 유지한다. 완료·턴 교체·정보 지연·조회 실패의 기존 폐기 조건도 유지한다.
+- 대조 근거: [공식 App Server 문서](https://learn.chatgpt.com/docs/app-server), 설치 0.167.2 JSON 스키마와 같은 버전의 [질문 ID 생성·응답 처리](https://github.com/openai/codex/blob/rust-v0.167.2/codex-rs/tui/src/bottom_pane/async_questions/state.rs), [답변 envelope](https://github.com/openai/codex/blob/rust-v0.167.2/codex-rs/context-fragments/src/answered_question.rs). 질문 1개와 실제 답변 ID 1개가 일치하는 실제 수신도 확인했다.
+- 기록과 별개인 CLI 로컬 건너뛰기·만료·전송 전 입력 큐는 여전히 관측할 수 없다. 로컬 창의 전체 상태와 일치한다고 보장하지 않는다. 후속으로 사용자가 실제 질문 대기 화면과 답변 후 질문 행이 사라진 화면을 제공했다. 해당 세션은 답변 후에도 Working이었다. 이 사용자 확인, 에이전트의 기존 답변 수신 대조, 모의 상태 전이 시험을 구분한다.

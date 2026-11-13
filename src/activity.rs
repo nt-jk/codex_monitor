@@ -140,14 +140,53 @@ impl EventNote {
 
 #[derive(Clone, Debug)]
 struct Question {
+    id: String,
+    message_id: String,
     title: String,
     options: Vec<String>,
+}
+
+/// The CLI and desktop send async replies in this envelope. Only user input is
+/// inspected; titles or arbitrary assistant/tool text never resolve a question.
+/// Keep identifiers only, never the answer text.
+fn answered_question_ids(content: &Value) -> Result<HashSet<String>> {
+    let mut ids = HashSet::new();
+    for part in content.as_array().context("User message missing content")? {
+        if part["type"] != "text" {
+            continue;
+        }
+        let Some(text) = part["text"].as_str() else {
+            continue;
+        };
+        let Some(body) = text
+            .trim()
+            .strip_prefix("<send_user_message_question_reply>")
+            .and_then(|s| s.strip_suffix("</send_user_message_question_reply>"))
+        else {
+            continue;
+        };
+        let replies: Vec<Value> = serde_json::from_str(body).context("Invalid question reply")?;
+        for reply in replies {
+            let id = reply["questionItemId"]
+                .as_str()
+                .filter(|id| !id.is_empty() && id.len() <= 512)
+                .context("Question reply missing valid question ID")?;
+            ensure!(reply["answer"].is_string(), "Question reply missing answer");
+            ensure!(
+                ids.len() < 300 || ids.contains(id),
+                "Question reply ID limit exceeded"
+            );
+            ids.insert(id.to_owned());
+        }
+    }
+    Ok(ids)
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ActivitySnapshot {
     turn: Option<String>,
     running: bool,
     questions: Vec<Question>,
+    answered: HashSet<String>,
     facts: BTreeMap<Kind, usize>,
     recent: Vec<String>,
     partial: bool,
@@ -161,6 +200,7 @@ impl ActivitySnapshot {
             turn: None,
             running: false,
             questions: vec![],
+            answered: HashSet::new(),
             facts: BTreeMap::new(),
             recent: vec![],
             partial: false,
@@ -175,7 +215,13 @@ impl ActivitySnapshot {
     fn fresh(&self) -> bool {
         (Utc::now() - self.at).num_seconds() <= (self.interval() * 3) as i64
     }
-    /// 동일 항목의 중복 페이지는 한 번만 세며 질문은 감지 기록으로 보관합니다.
+    fn pending_questions(&self) -> impl Iterator<Item = &Question> {
+        self.questions
+            .iter()
+            .filter(|q| !self.answered.contains(&q.id) && !self.answered.contains(&q.message_id))
+    }
+    /// 페이지 순서와 무관하게 질문 ID와 사용자 답변 ID를 대조합니다.
+    /// 중복 항목은 한 번만 세고 답변 본문은 저장하지 않습니다.
     fn add_items(&mut self, items: &[Value], seen: &mut HashSet<String>) -> Result<()> {
         for item in items {
             let id = item["id"].as_str().context("Item missing id")?;
@@ -183,8 +229,22 @@ impl ActivitySnapshot {
                 continue;
             }
             let kind = item["type"].as_str().context("Item missing type")?;
+            if kind == "userMessage" {
+                for id in answered_question_ids(&item["content"])? {
+                    ensure!(
+                        self.answered.len() < 300 || self.answered.contains(&id),
+                        "Question reply ID limit exceeded"
+                    );
+                    self.answered.insert(id);
+                }
+            }
             if kind == "agentMessage" && !item["questions"].is_null() {
-                for q in item["questions"].as_array().context("Invalid questions")? {
+                for (index, q) in item["questions"]
+                    .as_array()
+                    .context("Invalid questions")?
+                    .iter()
+                    .enumerate()
+                {
                     if self.questions.len() >= 300 {
                         self.partial = true;
                         break;
@@ -200,6 +260,8 @@ impl ActivitySnapshot {
                         _ => anyhow::bail!("Invalid question options"),
                     };
                     self.questions.push(Question {
+                        id: serde_json::json!(["request_user_input_async", id, index]).to_string(),
+                        message_id: id.to_owned(),
                         title: short(title),
                         options,
                     });
@@ -590,7 +652,7 @@ fn make_view(
     {
         for (flag, ko, en) in [
             ("waitingOnApproval", "승인 대기", "Approval requested"),
-            ("waitingOnUserInput", "답변 대기", "Input requested"),
+            ("waitingOnUserInput", "질문 대기 중", "Waiting for answer"),
         ] {
             if active_flags.iter().any(|f| f == flag) {
                 v.summaries.push((tr(lang, ko, en), true));
@@ -628,24 +690,23 @@ fn make_view(
                     && s.running
                     && matches!(thread.map(|t| &t.status), Some(Status::Active { .. }))
                 {
-                    if !s.questions.is_empty() {
-                        v.summaries.push((
-                            if lang == Language::Kor {
-                                format!(
-                                    "질문 {}{}개 감지 · 처리 여부 미확인",
-                                    s.questions.len(),
-                                    if s.partial { "+" } else { "" }
-                                )
-                            } else {
-                                format!(
-                                    "{}{} questions observed · resolution unknown",
-                                    s.questions.len(),
-                                    if s.partial { "+" } else { "" }
-                                )
-                            },
-                            true,
-                        ));
-                        for q in &s.questions {
+                    let pending: Vec<_> = s.pending_questions().collect();
+                    if !pending.is_empty() {
+                        // A non-blocking question need not set waitingOnUserInput.
+                        // Do not duplicate the authoritative flag's summary.
+                        if !matches!(thread.map(|t| &t.status), Some(Status::Active { active_flags })
+                            if active_flags.iter().any(|f| f == "waitingOnUserInput"))
+                        {
+                            v.summaries.push((
+                                if lang == Language::Kor {
+                                    format!("질문 대기 중 ({}개)", pending.len())
+                                } else {
+                                    format!("Waiting for answer ({} questions)", pending.len())
+                                },
+                                true,
+                            ));
+                        }
+                        for q in pending {
                             v.details.push(format!("? {}", q.title));
                             for option in &q.options {
                                 v.details.push(format!("  - {option}"));
@@ -735,7 +796,7 @@ fn make_view(
             )),
         }
     }
-    v.details.push(tr(lang,"질문 감지 수는 미답변 확정 수가 아님. 차단 여부·상세 승인·CLI 선택창/로컬 큐·미수신 이벤트는 확인할 수 없음.","Observed questions are not confirmed unanswered. Blocking, approval details, CLI dialogs/local queues and unreceived events are unobservable."));
+    v.details.push(tr(lang,"질문은 질문 ID와 전송된 답변 기록을 대조함. CLI 안에서만 건너뛴 질문·만료·전송 전 로컬 큐는 확인할 수 없음.","Questions are matched to committed replies by ID. CLI-local skips, expiry and unsent local queues are unobservable."));
     v
 }
 
