@@ -332,3 +332,18 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 - 괄호와 model / effort 문자열 대신 고정 8칸 Model 영역에 Sol/Astra/Terra/Luna 계열 이름과 effort 색점 한 개를 표시한다. Model 헤더도 같은 위치에 맞춘다. 알 수 없는 모델은 gpt- 접두어만 생략해 제한 폭으로 표시하며 전체 값은 상세에서 유지한다.
 - 색은 기존 상세 effort 팔레트와 동일하다(low White, medium Green, high Yellow, xhigh RGB 255/165/0, max RGB 255/95/0, ultra LightMagenta). 원본 설정·상세 내용·API/저장은 변경하지 않는다. 누락은 —, 실패/지연은 ?이다. 제목 최소 폭을 남길 수 없는 좁은 창에서는 숨긴다.
 - 검증: 모델 계열 정렬, effort 색점, 누락/오류 표시, 상세 전체 값 유지와 60/80/120열 렌더링의 제목·갱신 열 보존을 확인한다. 실제 터미널 색감의 육안 검증은 별도다.
+
+## 2026-11-13 대화·상세 닫기와 앱 종료 키 일관성
+
+- 재현: 목록에서 `c/ㅊ`로 대화를 연 뒤 `q/ㅂ`를 누르면 대화 화면의 별도 키 처리에서 UI 루프를 끝내 앱 전체가 종료됐다. 상세를 펼친 상태에서도 목록의 `q`가 바로 앱을 종료했다.
+- 수정: 모든 화면의 닫기/종료 판단을 `handle_close_key` 한곳으로 모았다. `q/ㅂ`와 `Esc`는 대화 → 상세 순서로 한 보기씩 닫는다. 대화를 닫으면 원래 선택/모니터 화면과 그 아래 상세를 유지한다. 하위 보기가 없는 목록에서 `q/ㅂ`는 앱 종료, `Esc`는 기존 선택 화면 복귀, `Ctrl+C`는 어느 화면에서나 즉시 앱 종료다. 한국어·영어 키 안내와 README도 맞췄다.
+- 함수 계약: 입력은 Crossterm KeyEvent와 메모리의 대화/상세 상태다. 반환은 미처리·처리됨·선택 화면 복귀·앱 종료이며 Press 외 이벤트는 기존처럼 무시한다. 대화가 조회 중이거나 오류여도 즉시 닫히고, 늦은 응답은 기존 세대 검사로 무시한다. API 요청·응답·오류 계약과 허용 메서드는 바뀌지 않았다. 닫기는 메모리의 보기만 해제하며 조회 취소/세션 중단/선택 파일 저장을 실행하지 않는다.
+- 회귀 테스트: 대화 조회 중/정상/오류에서 q·ㅂ·Esc를 연속 입력해 대화와 상세가 단계별로 닫히는지, Ctrl+C 전체 종료, 상세 없는 대화 복귀 후 종료, 무관 키와 Repeat/Release 이벤트의 상태 보존을 검증한다. `cargo test --locked`는 80개 통과, 실제 데몬 전용 3개 ignored. `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked`, `git diff --check` 통과.
+- 실제 실행: `target/exit-key-qa-20261113-173432/codex-session-probe.exe` 격리 복사본을 PTY에서 4회 실행했다(17:34:39~17:36:49 KST). 첫 실행에서 Enter → c → q로 상세가 유지된 목록 복귀 → q로 상세 접기, 상세 없는 c → q 복귀, Enter → c → Esc → Esc 단계별 복귀를 확인했다. Space로 한 개 선택 → Tab 모니터 → ㅊ → ㅂ에서 모니터 유지, Esc 선택 화면 → Tab 모니터 → q 정상 종료를 확인했다. 이어 영어 대화 화면 Ctrl+C, 한국어 상세 Ctrl+C, 한국어 선택 목록 q를 각각 확인했다. 4회 모두 프로세스 종료 코드 0, 로그 app_exit.ok=true, 화면 복원 시퀀스를 수신했다.
+- 실제 데몬 0.167.2에서 위 TUI 실행의 완료 요청 471건은 모두 성공했으며 initialize, thread/loaded/list, thread/read, thread/turns/list, thread/items/list, thread/queue/list, account/rateLimits/read만 관측됐다. `info` 및 `list --scope loaded` 회귀 조회도 성공(Loaded 8). 시험 전 존재한 Codex 프로세스 8개는 시험 후에도 같은 PID/시작 시각으로 유지됐으며, 격리 선택 파일에는 직접 선택한 한 개만 저장됐다.
+- 실행 명령은 `cargo build --release --locked` 후 `.\target\release\codex-session-probe.exe`다. 실제 Windows Terminal의 육안 확인과 Windows 한글 IME의 조합 입력은 이번 PTY 시험에 포함되지 않는다. 전체 파일 쓰기 감사·장시간 안정성은 남은 과제로 유지한다. 커밋·푸시는 수행하지 않았다.
+
+### 사용자 확인 후 재실행 검증
+
+- 17:44 KST에 PTY에서 재시험했다. 기존 격리 복사본에서 c → q 목록 복귀 → q 정상 종료를 확인한 뒤, 현재 release 실행 파일을 다시 복사하고 SHA-256 일치(`1D90034F34509446305459DB9D6D529AA90299B2AF147CEEA90E6D1DBA43B4FC`)를 확인해 최신 파일로 다시 실행했다.
+- 최신 파일에서 c → q는 선택 목록 복귀, Enter → c → q는 상세 유지, 다음 q는 상세 접기로 동작하며 프로세스가 계속 실행됐다. 이어 Tab 모니터 → ㅊ → ㅂ는 모니터 목록으로 복귀하고, 마지막 q에서만 종료 코드 0으로 앱이 종료됐다. 실행 명령은 격리 폴더의 `.\codex-session-probe.exe`이며 실제 Windows Terminal/한글 IME 조합 입력은 기존과 같이 미검증이다. 실행 코드 변경은 없었다.

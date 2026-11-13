@@ -68,12 +68,16 @@ impl Language {
                 "Selection is locked while monitoring. Press Tab, then Space to edit selection.",
             ),
             Text::Keys => (
-                "[ ] 제외  [✓] 대상  |  Space 선택/해제  Enter 상세  c/ㅊ 대화  Esc 접기\n↑/↓ 이동  ←/→ 접기/펼치기  g/ㅎ 그룹  f/ㄹ 기간  r/ㄱ 갱신  q/ㅂ 종료",
-                "[ ] excluded  [✓] monitored  |  Space select/deselect  Enter details  c conversation  Esc fold\n↑/↓ move  ←/→ fold/unfold  g grouping  f dates  r refresh  q quit",
+                "[ ] 제외  [✓] 대상  |  Space 선택/해제  Enter 상세  c/ㅊ 대화  Esc 접기\n↑/↓ 이동  ←/→ 접기/펼치기  g/ㅎ 그룹  f/ㄹ 기간  r/ㄱ 갱신  q/ㅂ 닫기/종료",
+                "[ ] excluded  [✓] monitored  |  Space select/deselect  Enter details  c conversation  Esc fold\n↑/↓ move  ←/→ fold/unfold  g grouping  f dates  r refresh  q close/quit",
             ),
             Text::MonitorKeys => (
-                "Tab 대상 변경  Enter 상세  c/ㅊ 대화  Esc 접기/돌아가기\n↑/↓ 이동  ←/→ 접기/펼치기  g/ㅎ 그룹  r/ㄱ 갱신  q/ㅂ 종료",
-                "Tab selection  Enter details  c conversation  Esc fold/back\n↑/↓ move  ←/→ fold/unfold  g grouping  r refresh  q quit",
+                "Tab 대상 변경  Enter 상세  c/ㅊ 대화  Esc 접기/돌아가기\n↑/↓ 이동  ←/→ 접기/펼치기  g/ㅎ 그룹  r/ㄱ 갱신  q/ㅂ 닫기/종료",
+                "Tab selection  Enter details  c conversation  Esc fold/back\n↑/↓ move  ←/→ fold/unfold  g grouping  r refresh  q close/quit",
+            ),
+            Text::ConversationKeys => (
+                "q/ㅂ · Esc 돌아가기 | ↑/↓ PgUp/PgDn 스크롤 | n/ㅜ 이전 대화 p/ㅔ 복귀 | r/ㄱ 최신 갱신 | Ctrl+C 앱 종료",
+                "q / Esc back | arrows/PgUp/PgDn scroll | n older p newer | r latest | Ctrl+C quit app",
             ),
             Text::Autosave => (
                 "선택 변경 사항은 자동 저장됩니다.",
@@ -191,6 +195,7 @@ pub enum Text {
     UnknownSession,
     Keys,
     MonitorKeys,
+    ConversationKeys,
     SelectionGuide,
     MonitorGuide,
     ChooseFirst,

@@ -61,6 +61,119 @@ const WAIT: Duration = Duration::from_secs(12);
 type MockSocket = WebSocket<UnixStream>;
 
 #[test]
+fn close_keys_unwind_conversation_and_details_before_leaving_list() {
+    for code in [KeyCode::Char('q'), KeyCode::Char('ㅂ'), KeyCode::Esc] {
+        // 조회 중/정상/오류 상태 모두 네트워크 응답을 기다리지 않고 대화를 닫아야 합니다.
+        for state in ["loading", "loaded", "error"] {
+            let mut view = crate::history::View::new("thread-under-test".into());
+            view.busy = state == "loading";
+            if state == "loaded" {
+                view.page = Some(crate::history::Page {
+                    messages: vec!["stored message".into()],
+                    next: None,
+                });
+            } else if state == "error" {
+                view.error = Some("history unavailable".into());
+            }
+            let mut history = Some(view);
+            let mut expanded = Some("thread-under-test".into());
+            let key = KeyEvent::new(code, KeyModifiers::NONE);
+            assert_eq!(
+                handle_close_key(key, &mut history, &mut expanded),
+                CloseAction::Handled,
+                "{code:?}, {state}"
+            );
+            assert!(history.is_none());
+            assert_eq!(expanded.as_deref(), Some("thread-under-test"));
+            assert_eq!(
+                handle_close_key(key, &mut history, &mut expanded),
+                CloseAction::Handled
+            );
+            assert!(expanded.is_none());
+            assert_eq!(
+                handle_close_key(key, &mut history, &mut expanded),
+                if code == KeyCode::Esc {
+                    CloseAction::Selection
+                } else {
+                    CloseAction::Quit
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn ctrl_c_quits_from_lists_details_and_conversation() {
+    for conversation in [false, true] {
+        for details in [false, true] {
+            let mut history =
+                conversation.then(|| crate::history::View::new("thread-under-test".into()));
+            let mut expanded = details.then(|| "thread-under-test".into());
+            assert_eq!(
+                handle_close_key(
+                    KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+                    &mut history,
+                    &mut expanded,
+                ),
+                CloseAction::Quit
+            );
+        }
+    }
+}
+
+#[test]
+fn closing_conversation_without_details_returns_to_list_then_quits() {
+    for code in [KeyCode::Char('q'), KeyCode::Char('ㅂ')] {
+        let mut history = Some(crate::history::View::new("thread-under-test".into()));
+        let mut expanded = None;
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        assert_eq!(
+            handle_close_key(key, &mut history, &mut expanded),
+            CloseAction::Handled
+        );
+        assert!(history.is_none());
+        assert_eq!(
+            handle_close_key(key, &mut history, &mut expanded),
+            CloseAction::Quit
+        );
+    }
+}
+
+#[test]
+fn unrelated_and_nonpress_keys_do_not_close_views() {
+    let mut history = Some(crate::history::View::new("thread-under-test".into()));
+    let mut expanded = Some("thread-under-test".into());
+    for code in [KeyCode::Char('c'), KeyCode::Char('n'), KeyCode::Down] {
+        assert_eq!(
+            handle_close_key(
+                KeyEvent::new(code, KeyModifiers::NONE),
+                &mut history,
+                &mut expanded,
+            ),
+            CloseAction::Unhandled
+        );
+        assert!(history.is_some());
+        assert!(expanded.is_some());
+    }
+    for kind in [KeyEventKind::Repeat, KeyEventKind::Release] {
+        for (code, modifiers) in [
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+            (KeyCode::Char('ㅂ'), KeyModifiers::NONE),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            let key = KeyEvent::new_with_kind(code, modifiers, kind);
+            assert_eq!(
+                handle_close_key(key, &mut history, &mut expanded),
+                CloseAction::Handled
+            );
+            assert!(history.is_some());
+            assert!(expanded.is_some());
+        }
+    }
+}
+
+#[test]
 fn role_badges_and_updated_column_fit_grouped_and_flat_rows() {
     let threads: BTreeMap<String, Thread> = [
         ("main", None),
