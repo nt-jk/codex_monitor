@@ -195,6 +195,7 @@ struct SessionDisplay<'a> {
     checked: &'a str,
     detail: &'a str,
     selected: bool,
+    focused: bool,
     editable: bool,
     expanded: bool,
     token_usage: Option<&'a TokenUsageObservation>,
@@ -208,7 +209,7 @@ fn session_row(
     lang: Language,
     style: Style,
 ) -> Row<'static> {
-    let mut lines = vec![summary_line(
+    let mut summary = summary_line(
         selection_marker(session.selected, session.editable),
         session.status,
         &clean(session.title),
@@ -216,7 +217,16 @@ fn session_row(
         (session.checked, if session.expanded { "▼" } else { "▶" }),
         width,
         style,
-    )];
+    );
+    // Fill the line so focus covers the summary width, including trailing space.
+    summary
+        .spans
+        .push(Span::raw(" ".repeat(width.saturating_sub(summary.width()))));
+    let mut lines = vec![summary.style(if session.focused {
+        Style::default().bg(Color::DarkGray)
+    } else {
+        Style::default()
+    })];
     if session.expanded {
         lines.extend(detail_lines(
             &format!("{}: {}", lang.text(Text::Id), clean(session.id)),
@@ -791,6 +801,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         checked: &checked,
                         detail: &detail,
                         selected: selection.has(id),
+                        focused: focused_id.as_deref() == Some(id),
                         editable: !monitor,
                         expanded: expanded.as_deref() == Some(id),
                         token_usage: if error.is_none() && !stale {
@@ -804,38 +815,36 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     style,
                 )
             });
-            let table = Table::new(rows, [Constraint::Min(0)])
-                .header(
-                    Row::new([Cell::from(summary_line(
-                        Span::styled(
-                            format!("{} ", fit(lang.text(Text::Target), 4)),
-                            if monitor {
-                                Style::default().fg(Color::Gray)
-                            } else {
-                                Style::default()
-                            },
-                        ),
-                        lang.text(Text::Status),
-                        lang.text(Text::Title),
-                        Line::raw(fit("Context", context_column_width(row_width))),
-                        (lang.text(Text::Checked), " "),
-                        row_width,
-                        Style::default(),
-                    ))])
-                    .style(Style::default().fg(Color::Cyan)),
-                )
-                .block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .title(lang.text(if count == 0 {
+            let table =
+                Table::new(rows, [Constraint::Min(0)])
+                    .header(
+                        Row::new([Cell::from(summary_line(
+                            Span::styled(
+                                format!("{} ", fit(lang.text(Text::Target), 4)),
+                                if monitor {
+                                    Style::default().fg(Color::Gray)
+                                } else {
+                                    Style::default()
+                                },
+                            ),
+                            lang.text(Text::Status),
+                            lang.text(Text::Title),
+                            Line::raw(fit("Context", context_column_width(row_width))),
+                            (lang.text(Text::Checked), " "),
+                            row_width,
+                            Style::default(),
+                        ))])
+                        .style(Style::default().fg(Color::Cyan)),
+                    )
+                    .block(Block::default().borders(Borders::ALL).title(lang.text(
+                        if count == 0 {
                             Text::Empty
                         } else if monitor {
                             Text::LockedTargets
                         } else {
                             Text::Threads
-                        })),
-                )
-                .row_highlight_style(Style::default().bg(Color::DarkGray));
+                        },
+                    )));
             frame.render_stateful_widget(table, areas[1], &mut table_state);
             let mut footer: Vec<Line<'static>> = lang
                 .text(if monitor {

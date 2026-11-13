@@ -239,6 +239,8 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
                 checked: "15:13:37",
                 detail: r"D:\example\long-project-path\nested-directory\workspace",
                 selected: true,
+                focused: id == "mock-other-id" && selected == 1
+                    || id == "mock-detail-id" && selected == 0,
                 editable: true,
                 expanded,
                 token_usage: None,
@@ -258,8 +260,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
                         row("mock-other-id", "Second session", false),
                     ],
                     [Constraint::Min(0)],
-                )
-                .row_highlight_style(Style::default().bg(Color::DarkGray)),
+                ),
                 frame.area(),
                 &mut state,
             );
@@ -283,6 +284,22 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
             1
         }
     );
+    for (y, line) in buffer.content.chunks(80).enumerate() {
+        let mut x = 0;
+        while x < line.len() {
+            assert_eq!(
+                line[x].bg,
+                if y == highlighted_y {
+                    Color::DarkGray
+                } else {
+                    Color::Reset
+                },
+                "Only the focused summary line should be highlighted ({x}, {y})"
+            );
+            // Wide glyph placeholders are reset by ratatui and are not drawn.
+            x += Span::raw(line[x].symbol()).width().max(1);
+        }
+    }
     buffer
         .content
         .chunks(80)
@@ -544,6 +561,7 @@ fn received_context_displays_capacity_and_last_request_separately() {
                             checked: "15:13:37",
                             detail: "D:\\example",
                             selected: true,
+                            focused: false,
                             editable: true,
                             expanded: true,
                             token_usage: Some(&observation),
@@ -715,6 +733,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
                     checked: "15:13:37",
                     detail: "hidden-detail",
                     selected: true,
+                    focused: false,
                     editable: true,
                     expanded: false,
                     token_usage: Some(&observation),
@@ -807,6 +826,7 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
                     checked: "12:00:00",
                     detail: "",
                     selected: true,
+                    focused: true,
                     editable,
                     expanded: false,
                     token_usage: None,
@@ -818,8 +838,7 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
             terminal
                 .draw(|frame| {
                     frame.render_stateful_widget(
-                        Table::new([row], [Constraint::Min(0)])
-                            .row_highlight_style(Style::default().bg(Color::DarkGray)),
+                        Table::new([row], [Constraint::Min(0)]),
                         frame.area(),
                         &mut TableState::default().with_selected(Some(0)),
                     )
