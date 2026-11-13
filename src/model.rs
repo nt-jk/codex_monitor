@@ -5,6 +5,7 @@ use chrono::{DateTime, Days, FixedOffset, Months, TimeZone, Utc};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::borrow::Cow;
 
 /// 이 앱의 날짜 계산에 쓰는 KST(UTC+9) 고정 시차를 반환합니다.
 /// 여기서 unwrap은 유효 범위가 확정된 9시간 상수에만 사용합니다.
@@ -116,14 +117,34 @@ pub struct Thread {
 }
 
 impl Thread {
-    /// 이름이 있으면 이름을, 비어 있으면 preview를 제목으로 빌려 반환합니다.
-    pub fn title(&self) -> &str {
-        // as_deref는 Option<String>을 복제 없이 Option<&str>로 빌립니다. None과 빈 이름은 preview로 대체합니다.
-        self.name
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.preview)
+    /// 제목이 없으면 서버의 서브에이전트 식별 정보, 마지막으로 Thread ID를 표시합니다.
+    /// 표시만 계산하며 원본 메타데이터와 CLI JSON은 바꾸지 않습니다.
+    pub fn title(&self) -> Cow<'_, str> {
+        if let Some(title) = self.name.as_deref().filter(|s| !s.trim().is_empty()) {
+            return Cow::Borrowed(title);
+        }
+        if !self.preview.trim().is_empty() {
+            return Cow::Borrowed(&self.preview);
+        }
+        let spawn = &self.source["subAgent"]["thread_spawn"];
+        let field = |key| spawn[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let nickname = field("agent_nickname");
+        let task = field("agent_path").and_then(|path| path.rsplit('/').find(|s| !s.is_empty()));
+        match (nickname, task) {
+            (Some(name), Some(task)) => Cow::Owned(format!("{name} · {task}")),
+            (Some(name), None) => Cow::Borrowed(name),
+            (None, Some(task)) => Cow::Borrowed(task),
+            (None, None) => Cow::Borrowed(&self.id),
+        }
     }
+    /// 최상위 parentThreadId 또는 실제 수신한 source 내 부모 ID를 읽습니다.
+    pub fn parent_id(&self) -> Option<&str> {
+        self.parent_thread_id
+            .as_deref()
+            .or_else(|| self.source["subAgent"]["thread_spawn"]["parent_thread_id"].as_str())
+            .filter(|id| !id.trim().is_empty() && *id != self.id)
+    }
+
     /// 부모 Thread ID 또는 source의 서브에이전트 표현으로 자식 작업 여부를 판별합니다.
     /// 운영체제 프로세스의 부모 PID와는 관계없는 대화 메타데이터입니다.
     pub fn is_subagent(&self) -> bool {
@@ -177,6 +198,34 @@ pub fn clean(text: &str) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn missing_titles_use_agent_identity_without_changing_metadata() {
+        let mut thread: Thread = serde_json::from_value(json!({
+            "id":"mock-untitled", "createdAt":0, "status":{"type":"idle"},
+            "source":{"subAgent":{"thread_spawn":{
+                "agent_nickname":"Ada", "agent_path":"/root/한글_검토"
+            }}}
+        }))
+        .unwrap();
+        let original = serde_json::to_value(&thread).unwrap();
+        assert_eq!(thread.title(), "Ada · 한글_검토");
+        assert_eq!(serde_json::to_value(&thread).unwrap(), original);
+        thread.preview = "기존 미리보기".into();
+        assert_eq!(thread.title(), "기존 미리보기");
+        thread.name = Some("기존 제목".into());
+        assert_eq!(thread.title(), "기존 제목");
+        thread.name = Some(" \t".into());
+        thread.preview = " \n".into();
+        assert_eq!(thread.title(), "Ada · 한글_검토");
+        thread.source["subAgent"]["thread_spawn"]["agent_nickname"] = json!(null);
+        assert_eq!(thread.title(), "한글_검토");
+        thread.source["subAgent"]["thread_spawn"]["agent_path"] = json!(42);
+        assert_eq!(thread.title(), "mock-untitled");
+        thread.source["subAgent"]["thread_spawn"]["agent_nickname"] = json!("Ada");
+        assert_eq!(thread.title(), "Ada");
+        thread.source = json!("cli");
+        assert_eq!(thread.title(), "mock-untitled");
+    }
     #[test]
     /// 공식 상태 조합과 알 수 없는 미래 상태의 Unknown 처리를 검증합니다.
     fn official_status_mapping_and_unknown() {

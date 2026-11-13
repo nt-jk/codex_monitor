@@ -148,6 +148,44 @@ fn success(update: &Update, expected: &str) {
 }
 
 #[test]
+fn mock_tree_reads_parent_metadata_without_adding_loaded_or_selected_targets() {
+    let harness = Harness::new();
+    let listener = listener(&harness.path);
+    let server = thread::spawn(move || {
+        let mut ws = accept(&listener);
+        list(&mut ws);
+        let child = receive(&mut ws, "thread/read");
+        assert_eq!(
+            child["params"],
+            json!({"threadId":"mock-selected","includeTurns":false})
+        );
+        reply(
+            &mut ws,
+            &child,
+            json!({"thread":{"id":"mock-selected","createdAt":0,"status":{"type":"idle"},"source":{"subAgent":{"thread_spawn":{"parent_thread_id":"mock-parent"}}}}}),
+        );
+        let parent = receive(&mut ws, "thread/read");
+        assert_eq!(
+            parent["params"],
+            json!({"threadId":"mock-parent","includeTurns":false})
+        );
+        reply(
+            &mut ws,
+            &parent,
+            json!({"thread":{"id":"mock-parent","name":"부모 제목","createdAt":0,"status":{"type":"notLoaded"}}}),
+        );
+    });
+    let update = harness.query(true);
+    assert!(update.error.is_none());
+    assert_eq!(update.loaded.unwrap(), ["mock-selected"]);
+    assert_eq!(update.rows.len(), 2);
+    assert_eq!(update.rows[1].1.as_ref().unwrap().title(), "부모 제목");
+    assert!(update.token_usage.is_empty());
+    harness.finish();
+    server.join().unwrap();
+}
+
+#[test]
 /// 처음에는 소켓이 없다가 모의 서버가 생기면 다음 조회에서 복구되는지 검증합니다.
 fn mock_unavailable_endpoint_then_recovers() {
     let harness = Harness::new();

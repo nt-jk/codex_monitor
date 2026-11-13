@@ -8,7 +8,7 @@ use crate::{
     i18n::{Language, Text},
     logging,
     model::{Range, Status, Thread, clean, seoul},
-    selection::{Selection, monitor_rows},
+    selection::Selection,
     usage::{AccountRateLimits, TokenUsageObservation, TokenUsageSource, compact_tokens},
 };
 use anyhow::{Context, Result};
@@ -651,6 +651,34 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
                     ),
                 }
             }
+            // 부모는 제목·관계만 읽고 선택 대상/컨텍스트 조회 대상에 추가하지 않습니다.
+            let mut seen: HashSet<_> = rows.iter().map(|(id, _, _)| id.clone()).collect();
+            let mut parents: Vec<_> = rows
+                .iter()
+                .filter_map(|(_, r, _)| {
+                    r.as_ref()
+                        .ok()
+                        .and_then(Thread::parent_id)
+                        .map(str::to_owned)
+                })
+                .collect();
+            let mut reads = 0;
+            while let Some(id) = parents.pop() {
+                if !seen.insert(id.clone()) {
+                    continue;
+                }
+                if reads >= 32 {
+                    break;
+                }
+                reads += 1;
+                let result = client.read_thread(&id).map_err(|e| format!("{e:#}"));
+                if let Ok(t) = &result
+                    && let Some(parent) = t.parent_id()
+                {
+                    parents.push(parent.to_owned());
+                }
+                rows.push((id, result, Utc::now()));
+            }
             Ok(Update {
                 loaded,
                 token_usage,
@@ -769,6 +797,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut threads: BTreeMap<String, Thread> = BTreeMap::new();
     let mut loaded = HashSet::new();
     let mut monitor = false;
+    let mut collapsed = HashSet::new();
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut busy = false;
     let mut next_refresh = Instant::now();
@@ -875,11 +904,13 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 *id,
             )
         });
-        let count = if monitor {
-            selection.selected_threads.len()
+        let tree_ids = if monitor {
+            selection.monitor_ids()
         } else {
-            candidates.len()
+            candidates.iter().map(|id| (*id).clone()).collect()
         };
+        let tree_rows = crate::tree::visible(crate::tree::rows(&tree_ids, &threads), &collapsed);
+        let count = tree_rows.len();
         if count == 0 {
             table_state.select(None);
         } else {
@@ -890,16 +921,12 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             .iter()
             .filter(|s| !candidates.iter().any(|id| **id == s.thread_id))
             .count();
-        let focused_id = table_state.selected().and_then(|index| {
-            if monitor {
-                selection
-                    .selected_threads
-                    .get(index)
-                    .map(|s| s.thread_id.clone())
-            } else {
-                candidates.get(index).map(|id| (*id).clone())
-            }
-        });
+        let focused_row = table_state
+            .selected()
+            .and_then(|index| tree_rows.get(index));
+        let focused_id = focused_row
+            .filter(|row| !row.reference)
+            .map(|row| row.id.clone());
         // 4. 현재 메모리 상태로 화면을 그립니다. 이 클로저 안에서 데몬 조회를 하지 않습니다.
         terminal.draw(|frame| {
             if let Some(view) = &mut history {
@@ -955,26 +982,22 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     .block(Block::default().borders(Borders::ALL)),
                 areas[0],
             );
-            let display: Vec<_> = if monitor {
-                monitor_rows(&selection, &threads)
-                    .into_iter()
-                    .map(|(s, t)| (s.thread_id.as_str(), s.label.as_str(), t))
-                    .collect()
-            } else {
-                candidates
-                    .iter()
-                    .map(|id| {
-                        let t = threads.get(*id);
-                        (
-                            id.as_str(),
-                            t.map(|t| t.title()).unwrap_or(lang.text(Text::Missing)),
-                            t,
-                        )
-                    })
-                    .collect()
-            };
             let row_width = areas[1].width.saturating_sub(2) as usize;
-            let rows = display.into_iter().map(|(id, title, thread)| {
+            let rows = tree_rows.iter().map(|row| {
+                let id = row.id.as_str();
+                let thread = threads.get(id);
+                let title = if monitor {
+                    selection.selected_threads.iter().find(|s| s.thread_id == id).map(|s| s.title(thread))
+                } else { None }.unwrap_or_else(|| thread.map(Thread::title).unwrap_or_else(|| id.into()));
+                let branch = if row.has_children { if collapsed.contains(id) { "▸ " } else { "▾ " } } else { "" };
+                let title = format!("{}{branch}{}", row.prefix, title);
+                if row.reference {
+                    let label = if lang == Language::Kor { "부모 참고 · 선택 대상 아님" } else { "Parent reference · not a target" };
+                    let unavailable = observations.get(id).is_some_and(|o| o.error.is_some()) || connection_error.is_some();
+                    let note = if unavailable { if lang == Language::Kor { " · 조회 불가" } else { " · unavailable" } } else { "" };
+                    return Row::new([Cell::from(Line::raw(fit(&format!("                 {} [{label}{note}]", clean(&title)), row_width)))])
+                        .style(Style::default().fg(Color::Gray).bg(if focused_row.is_some_and(|r| r.id == row.id) { Color::DarkGray } else { Color::Reset }));
+                }
                 let observation = observations.get(id);
                 let stale = observation
                     .and_then(|o| o.checked)
@@ -1019,7 +1042,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 session_row(
                     SessionDisplay {
                         id,
-                        title,
+                        title: &title,
                         status: match status {
                             "Unavailable" => lang.text(Text::Unavailable),
                             "Stale" => lang.text(Text::Stale),
@@ -1193,6 +1216,16 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 KeyCode::Up if count > 0 => table_state.select(Some(
                     (table_state.selected().unwrap_or(0) + count - 1) % count,
                 )),
+                KeyCode::Left | KeyCode::Right => {
+                    if let Some(index) = table_state.selected() {
+                        table_state.select(Some(crate::tree::navigate(
+                            &tree_rows,
+                            index,
+                            key.code == KeyCode::Right,
+                            &mut collapsed,
+                        )));
+                    }
+                }
                 KeyCode::Enter => {
                     if let Some(id) = focused_id {
                         if expanded.as_ref() == Some(&id) {
@@ -1244,11 +1277,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 KeyCode::Char(' ') => {
                     if monitor {
                         notice = Some(Text::EditSelection);
-                    } else if let Some(t) = table_state
-                        .selected()
-                        .and_then(|i| candidates.get(i))
-                        .and_then(|id| threads.get(*id))
-                    {
+                    } else if let Some(t) = focused_id.as_ref().and_then(|id| threads.get(id)) {
                         selection.toggle(t);
                         notice = None;
                         logging::event(

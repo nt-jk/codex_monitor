@@ -17,6 +17,18 @@ pub struct Selected {
     pub thread_id: String,
     pub label: String,
 }
+impl Selected {
+    /// 기존 빈 별칭도 화면에서 보완하며 저장한 별칭 자체는 변경하지 않습니다.
+    pub fn title<'a>(&'a self, thread: Option<&'a Thread>) -> std::borrow::Cow<'a, str> {
+        if !self.label.trim().is_empty() {
+            self.label.as_str().into()
+        } else {
+            thread
+                .map(Thread::title)
+                .unwrap_or_else(|| self.thread_id.as_str().into())
+        }
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Selection {
     // 메타데이터와 분리한 사용자 선택 상태입니다. Vec의 순서가 모니터 행 순서가 됩니다.
@@ -75,7 +87,7 @@ impl Selection {
         } else {
             self.selected_threads.push(Selected {
                 thread_id: thread.id.clone(),
-                label: thread.title().into(),
+                label: thread.title().into_owned(),
             });
         }
     }
@@ -134,6 +146,20 @@ mod tests {
     /// 선택 테스트에 필요한 최소 Thread를 가짜 ID와 idle 상태로 만듭니다.
     fn thread(id: &str) -> Thread {
         serde_json::from_value(json!({"id":id,"createdAt":0,"status":{"type":"idle"}})).unwrap()
+    }
+    #[test]
+    fn blank_saved_labels_fall_back_without_rewriting_selection() {
+        let mut selected = Selected {
+            thread_id: "mock-id".into(),
+            label: "  ".into(),
+        };
+        let mut t = thread("mock-id");
+        t.source = json!({"subAgent":{"thread_spawn":{"agent_nickname":"Ada","agent_path":"/root/review"}}});
+        assert_eq!(selected.title(Some(&t)), "Ada · review");
+        assert_eq!(selected.title(None), "mock-id");
+        assert_eq!(selected.label, "  ");
+        selected.label = "사용자 별칭".into();
+        assert_eq!(selected.title(Some(&t)), "사용자 별칭");
     }
     #[test]
     /// 필터 변경·조회 누락·새 세션 발견에도 명시적 선택이 유지되고 저장/복원되는지 검증합니다.

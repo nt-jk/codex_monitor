@@ -26,6 +26,7 @@ pub mod model;
 mod rollout;
 pub mod selection;
 pub mod storage;
+mod tree;
 pub mod tui;
 pub mod usage;
 #[cfg(windows)]

@@ -250,3 +250,30 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 - 실행 및 검증: `cargo test --locked` 52개 통과·실제 데몬용 시험 2개 ignored, `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked` 통과. TestBackend에서 한글·영문, 폭 118/40/32, 6단계 색상, 줄 분리·줄바꿈·설정 누락·오류 처리를 확인했다.
 - `.\target\release\codex-session-probe.exe`를 PTY로 실행하여 실제 Loaded 두 세션의 Enter 상세 줄 분리와 q 정상 종료를 확인했다. 당시 Effort 수신값은 xhigh/high였다. 나머지 단계는 모의 렌더링으로 검증했으며 실제 터미널 테마에서의 모든 색상 육안 비교는 하지 않았다. 세션 설정과 선택 목록은 변경하지 않았다.
 - 후속 요청으로 ultra를 밝은 보라색(`LightMagenta`)으로 변경했다. `cargo test --locked settings_` 3개와 `cargo build --release --locked` 재통과. README에 색상 비교 이미지를 추가했다. 실제 ultra 세션의 터미널 색상 육안 확인은 하지 않았다.
+
+## 2026-11-13 무제목 서브에이전트 표시 보완
+
+- 실제 Loaded 5개 중 무제목 3개에서 name/preview가 비어 있고 source.subAgent.thread_spawn의 agent_nickname/agent_path가 제공됨을 확인했다. 이 3개는 같은 시점의 Stored 전체 조회 결과에는 없었다. 이는 관측이며 과거 Stored 0 vs Loaded 2의 원인을 규명한 것은 아니다.
+- Thread::title은 name → preview → 서브에이전트 이름 · 작업 경로 끝부분 → Thread ID 순서로 표시한다. 공백뿐인 값은 비어 있는 것으로 취급하고 이름/경로 중 하나만 있으면 해당 값만 사용한다. 누락/null/비문자열 메타데이터는 건너뛴다. 기존 이름·미리보기와 CLI 옵션/JSON 필드는 유지하며 일반 텍스트 list에도 보완 제목을 표시한다.
+- Selected::title은 저장된 별칭이 비어 있을 때만 조회된 Thread의 표시 제목, 조회 누락 시 저장된 Thread ID를 사용한다. 기존 별칭/선택 JSON을 자동 이관·덮어쓰기하지 않는다. 새 선택을 명시적으로 추가할 때에는 기존 저장 동작대로 표시 제목을 별칭으로 보관한다.
+- API 계약 변경 없음: thread/loaded/list {limit:100,cursor}의 data/nextCursor 및 thread/read {threadId,includeTurns:false}의 thread를 사용한다. 기존 source 필드만 활용하며 추가 조회, 변경 API, 세션 재개, 파일 직접 조회를 추가하지 않는다. 조회 실패/오래된 상태 처리와 상태 매핑도 유지한다. title 메서드는 표시 문자열만 계산하며 네트워크·원본 메타데이터 쓰기 부작용이 없다.
+- 실행: cargo test --locked는 54개 통과/실데몬 전용 2개 ignored. cargo fmt --all --check, cargo clippy --all-targets --locked -- -D warnings, cargo build --release --locked 모두 통과. 제목 우선순위·누락/잘못된 자료형·한글·원본 JSON 불변·빈 저장 별칭과 사용자 별칭 보존을 검증했다.
+- 실제 데몬 0.167.2: target/release/codex-session-probe.exe의 info, list --scope loaded --range all, list --scope stored --range today 성공. tui를 PTY(80열)로 실행하여 Mill · foundation_review / Aristotle · report_scope / Carson · comment_coverage 표시, 방향키·Enter 상세와 q 정상 종료를 확인했다. 시험에서 선택 파일은 변경하지 않았다.
+- 미검증: 별도 Windows Terminal 창에서의 육안 확인, 실제 저장 선택을 사용한 모니터 화면에서 빈 별칭 복원 시나리오(해당 분기는 자동 테스트로 확인), 장시간 동시 실행과 Codex 내부 파일 무변경 감사.
+
+## 2026-11-13 부모·자식 트리 표시
+
+- 기본 화면에서 제목 유무가 아니라 서버의 부모 Thread ID로 세션을 묶는다. Thread::parent_id는 parentThreadId/parent_thread_id와 source.subAgent.thread_spawn.parent_thread_id를 읽고 빈 값·자기 참조를 제외한다. tree::rows는 부모 우선/기존 형제 순서의 트리를 계산하며 누락 부모를 참고 행으로 구분한다. 순환은 방문 집합으로 중복/무한 반복을 막고 조상 탐색은 경로당 32단계, 표시 들여쓰기도 제한한다.
+- 선택 화면의 기준 집합은 기존 Loaded+날짜 필터, 모니터의 기준 집합은 명시적 선택 ID다. 조상만 참고 행으로 보충하고 선택하지 않은 형제는 추가하지 않는다. 참고 행은 회색이며 체크·상태·Context를 표시하지 않고 Space/Enter/c의 대상에서도 제외한다. 실제 대상 행의 상태·체크·상세·대화는 독립적으로 유지하며 저장 형식·자동 선택 금지는 그대로다.
+- 추가 API 계약: 기존 세션 메타데이터에서 발견한 부모마다 thread/read {threadId:부모ID,includeTurns:false}로 thread의 제목/source/부모 ID를 읽는다. 같은 갱신의 ID는 중복 조회하지 않고 추가 부모 조회는 최대 32회다. 부모 실패는 해당 관측 오류로 남기고 제목 대신 ID도 사용할 수 있으며 참고 행에 조회 불가를 표시한다. 기존 재연결 정책을 따른다. thread/list 전체 스캔이나 resume·start 등 변경 API는 추가하지 않는다. 참고 부모의 컨텍스트/rollout 조회를 추가하지 않고, 선택/내부 파일 쓰기도 하지 않는다. CLI info/list/JSON은 트리화하지 않았다.
+- 자동 검증: cargo test --locked 57개 통과, 실데몬 전용 2개 ignored. 형제/중첩/누락 부모/선택되지 않은 형제 제외/순환·자기 참조를 검증하고 모의 서버에서 부모 thread/read의 정확한 파라미터 및 Loaded 집합 불변을 확인했다. cargo fmt --all --check, cargo clippy --all-targets --locked -- -D warnings, cargo build --release --locked 통과.
+- 실제 데몬: 릴리스 EXE의 격리 복사본 target/release/tree-check/codex-session-probe.exe를 인수 없이 PTY로 실행. 부모 codex monitor - 리펙토링 및 Mill/Aristotle/Carson의 트리와 상태/Context를 확인했다. 부모에서 Space 후 선택 0개 유지, Mill에서 Space 후 선택 1개 및 Tab 모니터에 부모 참고+Mill만 표시됨을 확인했다. q 정상 종료 후 격리 선택 JSON에 Mill 한 개만 저장됨을 확인했다. 기존 실행 파일 옆 선택 JSON은 변경하지 않았다. 기본 PowerShell 실행 경로의 PTY 생성은 한 차례 액세스 거부여서 설치된 pwsh.exe 실제 경로로 실행했다. 보안 설정은 변경하지 않았다.
+- 실행 안내는 .\target\release\codex-session-probe.exe로 통일한다. 기존 tui 하위 명령 호환은 유지한다. 미검증: 별도 Windows Terminal 창 육안 확인, 실제 다단계 자손/부모 오류/32개 제한 초과 환경 및 장시간 부하. 다단계와 순환은 모의 테스트로 검증했다.
+
+## 2026-11-13 좌우 화살표 트리 접기/펼치기
+
+- 선택/모니터 목록에서 Left는 자식 접기, Right는 펼치기로 처리한다. 펼쳐진 부모에서 Right는 첫 자식, 자식/이미 접힌 행에서 Left는 부모로 이동한다. 참고 부모에도 적용하며 ▾/▸로 상태를 표시한다. 기존 Enter 상세, Space 개별 선택, Tab 화면 전환, 대화 화면의 키 처리는 유지한다. 한/영 하단 안내를 갱신했다.
+- tree::visible은 접힌 조상의 자손만 화면에서 제외한다. tree::navigate는 현재 화면의 Thread ID/부모 관계로 접힘 집합과 포커스만 바꾼다. 선택 목록·파일·메타데이터·조회 주기에는 영향이 없다. 접힌 자식도 기존 조회 대상이며 갱신/필터/Tab 전환 시 Thread ID별 접힘을 실행 메모리에서 유지한다. 재실행 시 기본 펼침이다. API 요청/응답 필드·오류 처리·조회 부작용 경계는 이전 트리 구현과 동일하며 추가 네트워크 호출/저장은 없다.
+- 검증 명령: cargo test --locked (58개 통과, 실데몬 전용 2개 ignored), cargo clippy --all-targets --locked -- -D warnings, cargo build --release --locked 성공. 중첩 트리의 접기·펼치기·부모 이동, 접힌 조상 아래 신규 자식 숨김과 대상 목록 불변을 자동 검증했다.
+- 실제 .\target\release\codex-session-probe.exe를 인수 없이 PTY로 실행. 부모 참고 행에서 Left 후 세 자식이 숨고 ▸로 변경됨, 5초 주기 갱신 뒤에도 유지됨, Right 후 세 자식 복원 및 ▾ 변경, Right로 Mill 이동 후 Left로 부모 복귀, q 정상 종료를 확인했다. 기존 선택 파일은 변경하지 않았다.
+- 미검증: 별도 Windows Terminal 창 육안 확인, 실제 다단계 자손의 키 조작, 실제 선택 자식을 접은 채 장시간 관찰. 다단계 접힘은 자동 테스트로 검증했다.

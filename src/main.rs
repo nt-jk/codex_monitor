@@ -259,7 +259,7 @@ fn run(args: Args) -> Result<()> {
                         "{date}  {:<11}  {}  {}  {}",
                         t.label(),
                         clean(&t.id),
-                        clean(t.title()),
+                        clean(&t.title()),
                         lang.waiting(t)
                     );
                 }
