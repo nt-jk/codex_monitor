@@ -50,6 +50,8 @@ pub struct Client<S: Read + Write = Socket> {
     next_id: u64,
     pub metadata: Value,
     token_usage: BTreeMap<String, TokenUsageObservation>,
+    experimental: bool,
+    activity_events: Vec<crate::activity::EventNote>,
 }
 
 impl Client<Socket> {
@@ -68,6 +70,13 @@ impl Client<Socket> {
     /// 절대 경로의 UDS에 연결하고 Windows 상대 검증 후 WebSocket 핸드셰이크를 수행합니다.
     /// 읽기·쓰기 제한은 각각 5초이며, 어느 단계든 실패하면 `?`로 오류를 호출자에게 전달합니다.
     fn connect_inner(path: &std::path::Path) -> Result<Self> {
+        Self::connect_options(path, false, false)
+    }
+    /// 추가 정보 연결만 응답을 8 MiB로 제한하며 큐 연결만 실험 API를 협상합니다.
+    pub(crate) fn connect_activity(path: &std::path::Path, queue: bool) -> Result<Self> {
+        Self::connect_options(path, true, queue)
+    }
+    fn connect_options(path: &std::path::Path, bounded: bool, experimental: bool) -> Result<Self> {
         ensure!(path.is_absolute(), "Socket path must be absolute");
         let stream = Socket::connect(path)
             .with_context(|| format!("Cannot connect to existing daemon: {}", path.display()))?;
@@ -79,13 +88,18 @@ impl Client<Socket> {
             crate::windows::verify_peer(stream.as_raw_socket())
                 .context("Daemon peer verification failed")?;
         }
-        let (ws, _) = tungstenite::client("ws://localhost/rpc", stream)
+        let (mut ws, _) = tungstenite::client("ws://localhost/rpc", stream)
             .map_err(|e| anyhow::anyhow!("WebSocket upgrade failed: {e}"))?;
+        if bounded {
+            limit_activity_response(&mut ws);
+        }
         let mut client = Self {
             ws,
             next_id: 0,
             metadata: Value::Null,
             token_usage: BTreeMap::new(),
+            experimental,
+            activity_events: Vec::new(),
         };
         client.initialize()?;
         logging::event(
@@ -111,7 +125,7 @@ impl<S: Read + Write> Client<S> {
     fn initialize(&mut self) -> Result<()> {
         self.metadata = self.request("initialize", json!({
             "clientInfo":{"name":"codex_session_monitor","title":"Codex Session Monitor","version":env!("CARGO_PKG_VERSION")},
-            "capabilities":{"experimentalApi":false}
+            "capabilities":{"experimentalApi":self.experimental}
         }))?;
         self.ws.send(Message::Text(
             json!({"method":"initialized"}).to_string().into(),
@@ -154,11 +168,44 @@ impl<S: Read + Write> Client<S> {
                     | "thread/loaded/list"
                     | "thread/read"
                     | "thread/turns/list"
+                    | "thread/items/list"
+                    | "thread/queue/list"
                     | "thread/list"
                     | "account/rateLimits/read"
             ),
             "Read-only method allowlist rejected {method}"
         );
+        if matches!(method, "thread/items/list" | "thread/queue/list") {
+            ensure!(
+                params["threadId"].as_str().is_some_and(|s| !s.is_empty()),
+                "Missing thread ID"
+            );
+            ensure!(params["limit"] == 100, "Activity page limit must be 100");
+            ensure!(
+                params["cursor"].is_null() || params["cursor"].is_string(),
+                "Invalid activity cursor"
+            );
+            let allowed = if method == "thread/items/list" {
+                ensure!(
+                    params["turnId"].as_str().is_some_and(|s| !s.is_empty())
+                        && params["sortDirection"] == "desc",
+                    "Invalid item scope"
+                );
+                &["threadId", "turnId", "limit", "cursor", "sortDirection"][..]
+            } else {
+                ensure!(
+                    self.experimental,
+                    "Queue requires its dedicated experimental connection"
+                );
+                &["threadId", "limit", "cursor"][..]
+            };
+            ensure!(
+                params
+                    .as_object()
+                    .is_some_and(|p| p.keys().all(|k| allowed.contains(&k.as_str()))),
+                "Unexpected activity parameter"
+            );
+        }
         if method == "thread/list" {
             ensure!(
                 params.get("useStateDbOnly") == Some(&Value::Bool(true)),
@@ -219,7 +266,12 @@ impl<S: Read + Write> Client<S> {
                             "api_error",
                             json!({"method":method,"id":id,"code":error.get("code").and_then(Value::as_i64)}),
                         );
-                        bail!("{method} API error: {error}");
+                        return Err(ApiError {
+                            display: format!("{method} API error: {error}"),
+                            code: error["code"].as_i64().unwrap_or(0),
+                            message: error["message"].as_str().unwrap_or("API error").to_owned(),
+                        }
+                        .into());
                     }
                     return response
                         .get("result")
@@ -238,6 +290,12 @@ impl<S: Read + Write> Client<S> {
     /// thread/tokenUsage/updated의 threadId·turnId·tokenUsage만 해석해 메모리에 보관합니다.
     /// 잘못된 알림은 무시하고 Thread별 최근 수신값을 최대 1000개 유지합니다. RPC 응답은 보내지 않습니다.
     fn notification(&mut self, message: &Value) {
+        if let Some(note) = crate::activity::EventNote::parse(message) {
+            if self.activity_events.len() >= 128 {
+                self.activity_events.remove(0);
+            }
+            self.activity_events.push(note);
+        }
         if message["method"] != "thread/tokenUsage/updated" {
             return;
         }
@@ -274,6 +332,30 @@ impl<S: Read + Write> Client<S> {
     /// `&`를 반환하므로 맵을 복제하거나 호출자에게 소유권을 넘기지 않습니다.
     pub fn token_usage(&self) -> &BTreeMap<String, TokenUsageObservation> {
         &self.token_usage
+    }
+    /// 최신 턴 한 건만 읽습니다. 본문은 로그/디스크에 저장하지 않습니다.
+    pub(crate) fn activity_turn(&mut self, id: &str, full: bool) -> Result<Value> {
+        self.request("thread/turns/list", json!({"threadId":id,"cursor":null,"limit":1,"sortDirection":"desc","itemsView":if full {"full"} else {"notLoaded"}}))
+    }
+    pub(crate) fn activity_items(
+        &mut self,
+        id: &str,
+        turn: &str,
+        cursor: Option<&str>,
+    ) -> Result<Value> {
+        self.request(
+            "thread/items/list",
+            json!({"threadId":id,"turnId":turn,"cursor":cursor,"limit":100,"sortDirection":"desc"}),
+        )
+    }
+    pub(crate) fn activity_queue(&mut self, id: &str) -> Result<Value> {
+        self.request(
+            "thread/queue/list",
+            json!({"threadId":id,"cursor":null,"limit":100}),
+        )
+    }
+    pub(crate) fn take_activity_events(&mut self) -> Vec<crate::activity::EventNote> {
+        std::mem::take(&mut self.activity_events)
     }
     /// account/rateLimits/read에 excludeResetCreditDetails:true만 보내 한도를 읽습니다.
     /// rateLimits와 선택적 rateLimitsByLimitId를 해석·검증하며 미지원/형식 오류를 0 사용량으로 바꾸지 않습니다.
@@ -368,7 +450,7 @@ impl<S: Read + Write> Client<S> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     /// 대화 페이지의 고정 조회 인수와 최초 null/후속 문자열 cursor 전달을 모의 서버로 확인합니다.
     #[test]
@@ -394,7 +476,7 @@ mod tests {
     }
     use std::net::{TcpListener, TcpStream};
     /// 실제 데몬 대신 임의의 로컬 TCP 포트에 모의 WebSocket 서버와 테스트 클라이언트를 만듭니다.
-    fn mock(
+    pub(crate) fn mock(
         handler: impl FnOnce(WebSocket<TcpStream>) + Send + 'static,
     ) -> (Client<TcpStream>, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -413,16 +495,18 @@ mod tests {
                 next_id: 0,
                 metadata: json!({"userAgent":"codex/0.167.0"}),
                 token_usage: BTreeMap::new(),
+                experimental: false,
+                activity_events: Vec::new(),
             },
             worker,
         )
     }
     /// 모의 서버가 받은 텍스트 프레임을 JSON 값으로 읽습니다. 잘못된 시험 데이터는 즉시 테스트를 실패시킵니다.
-    fn receive(ws: &mut WebSocket<TcpStream>) -> Value {
+    pub(crate) fn receive(ws: &mut WebSocket<TcpStream>) -> Value {
         serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
     }
     /// 요청 id를 복사한 JSON-RPC 성공 응답을 모의 서버에서 전송합니다.
-    fn reply(ws: &mut WebSocket<TcpStream>, id: Value, result: Value) {
+    pub(crate) fn reply(ws: &mut WebSocket<TcpStream>, id: Value, result: Value) {
         ws.send(Message::Text(
             json!({"id":id,"result":result}).to_string().into(),
         ))
@@ -705,5 +789,91 @@ mod tests {
             client.rate_limits().unwrap();
             worker.join().unwrap();
         }
+    }
+}
+
+/// Preserve API error codes so only unsupported-method errors trigger compatibility fallback.
+#[derive(Debug)]
+pub(crate) struct ApiError {
+    display: String,
+    pub code: i64,
+    pub message: String,
+}
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.display)
+    }
+}
+impl std::error::Error for ApiError {}
+pub(crate) fn unsupported(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<ApiError>()
+        .is_some_and(|e| e.code == -32601)
+}
+
+/// Restrict additional-information frames/messages before allocating full JSON responses.
+fn limit_activity_response<S: Read + Write>(ws: &mut WebSocket<S>) {
+    ws.set_config(|config| {
+        config.max_message_size = Some(8 * 1024 * 1024);
+        config.max_frame_size = Some(8 * 1024 * 1024);
+    });
+}
+
+#[cfg(test)]
+mod activity_transport_tests {
+    use super::tests::{mock, receive, reply};
+    use super::*;
+    #[test]
+    fn queue_connection_only_opts_into_experimental_and_reads() {
+        let (mut client, server) = mock(|mut ws| {
+            let r = receive(&mut ws);
+            assert_eq!(r["params"]["capabilities"], json!({"experimentalApi":true}));
+            reply(&mut ws, r["id"].clone(), json!({}));
+            assert_eq!(receive(&mut ws)["method"], "initialized");
+            let r = receive(&mut ws);
+            assert_eq!(r["method"], "thread/queue/list");
+            assert_eq!(
+                r["params"],
+                json!({"threadId":"t","limit":100,"cursor":null})
+            );
+            reply(&mut ws, r["id"].clone(), json!({"data":[]}));
+        });
+        assert!(client.activity_queue("t").is_err());
+        client.experimental = true;
+        client.initialize().unwrap();
+        client.activity_queue("t").unwrap();
+        server.join().unwrap();
+    }
+    #[test]
+    fn unsafe_new_methods_and_parameters_never_reach_transport() {
+        let (mut client, server) = mock(|_| {});
+        for method in [
+            "thread/goal/get",
+            "thread/goal/set",
+            "thread/queue/add",
+            "thread/queue/start",
+            "turn/steer",
+        ] {
+            assert!(client.request(method, json!({})).is_err());
+        }
+        assert!(client.request("thread/items/list",json!({"threadId":"t","turnId":"a","limit":100,"cursor":null,"sortDirection":"desc","repair":true})).is_err());
+        assert_eq!(client.next_id, 0);
+        server.join().unwrap();
+    }
+    #[test]
+    fn oversized_additional_response_is_rejected() {
+        let (mut client, server) = mock(|mut ws| {
+            let r = receive(&mut ws);
+            let _ = ws.send(Message::Text(
+                json!({"id":r["id"],"result":{"data":"x".repeat(8*1024*1024)}})
+                    .to_string()
+                    .into(),
+            ));
+        });
+        limit_activity_response(&mut client.ws);
+        let error = client.activity_turn("t", false).unwrap_err();
+        assert!(!unsupported(&error));
+        assert!(error.to_string().contains("too long") || error.to_string().contains("capacity"));
+        server.join().unwrap();
     }
 }

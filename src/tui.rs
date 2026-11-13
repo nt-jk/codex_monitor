@@ -286,6 +286,9 @@ struct ScreenGuard;
 struct SessionDisplay<'a> {
     id: &'a str,
     title: &'a str,
+    activity: Option<&'a crate::activity::View>,
+    detail_scroll: Option<&'a std::cell::Cell<usize>>,
+    height_limit: usize,
     dimmed: bool,
     status: &'a str,
     checked: &'a str,
@@ -386,6 +389,75 @@ fn session_row(
     } else {
         Style::default()
     })];
+    if let Some(activity) = session.activity {
+        if !activity.summaries.is_empty() {
+            let width = width.saturating_sub(3);
+            let mut labels = Vec::new();
+            for (i, (label, _)) in activity.summaries.iter().enumerate() {
+                let mut candidate = labels.clone();
+                candidate.push(label.clone());
+                let remaining = activity.summaries.len() - i - 1;
+                let suffix = if remaining > 0 {
+                    if lang == Language::Kor {
+                        format!(" · 외 {remaining}개")
+                    } else {
+                        format!(" · +{remaining} more")
+                    }
+                } else {
+                    String::new()
+                };
+                if Line::raw(format!("{}{suffix}", candidate.join(" · "))).width() > width {
+                    if labels.is_empty() {
+                        labels.push(label.clone());
+                    }
+                    break;
+                }
+                labels = candidate;
+            }
+            let remaining = activity.summaries.len().saturating_sub(labels.len());
+            let suffix = if remaining > 0 {
+                if lang == Language::Kor {
+                    format!(" · 외 {remaining}개")
+                } else {
+                    format!(" · +{remaining} more")
+                }
+            } else {
+                String::new()
+            };
+            let text = format!(
+                "   {}{suffix}",
+                fit(
+                    &labels.join(" · "),
+                    width.saturating_sub(Line::raw(&suffix).width())
+                )
+            );
+            let attention = activity.summaries.iter().any(|(_, attention)| *attention);
+            lines.push(Line::styled(
+                text,
+                Style::default()
+                    .fg(if attention {
+                        Color::Yellow
+                    } else {
+                        Color::LightBlue
+                    })
+                    .add_modifier(if activity.confirmed {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ));
+        }
+        if session.expanded {
+            for text in activity
+                .summaries
+                .iter()
+                .map(|(s, _)| s)
+                .chain(activity.details.iter())
+            {
+                lines.extend(detail_lines(text, width));
+            }
+        }
+    }
     if session.expanded {
         lines.extend(detail_lines(
             &format!("{}: {}", lang.text(Text::Id), clean(session.id)),
@@ -479,6 +551,41 @@ fn session_row(
                 lines.push(Line::from(spans));
             }
         }
+    }
+    // Oversized table rows are otherwise skipped entirely by ratatui. Keep the summary
+    // visible and scroll the detail body within the available table height.
+    if session.expanded && lines.len() > session.height_limit {
+        let limit = session.height_limit.max(1);
+        if limit < 3 {
+            lines.truncate(limit);
+        } else {
+            let body = limit - 2;
+            let total = lines.len() - 1;
+            let offset = session
+                .detail_scroll
+                .map_or(0, |s| s.get())
+                .min(total.saturating_sub(body));
+            if let Some(scroll) = session.detail_scroll {
+                scroll.set(offset);
+            }
+            let mut visible = vec![lines[0].clone()];
+            visible.extend(lines.into_iter().skip(1 + offset).take(body));
+            visible.push(Line::styled(
+                fit(
+                    &format!(
+                        "PgUp/PgDn · {}–{}/{}",
+                        offset + 1,
+                        (offset + body).min(total),
+                        total
+                    ),
+                    width,
+                ),
+                Style::default().fg(Color::Gray),
+            ));
+            lines = visible;
+        }
+    } else if let Some(scroll) = session.detail_scroll {
+        scroll.set(0);
     }
     let height = lines.len().min(u16::MAX as usize) as u16;
     Row::new([Cell::from(UiText::from(lines))]).height(height)
@@ -821,6 +928,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     // 대화 화면을 닫고 다른 세션을 열어도 이 번호는 유지되어 과거 응답과 새 응답을 구분합니다.
     let mut history_generation = 0u64;
     let quota_socket = socket.clone();
+    let mut activity = crate::activity::Monitor::new(socket.clone());
     // move 클로저는 캡처한 연결 경로와 채널의 소유권을 새 OS 스레드로 이동합니다.
     std::thread::spawn(move || worker(socket, receiver, sender));
     std::thread::spawn(move || rate_limit_worker(quota_socket, quota_receiver, quota_sender));
@@ -842,6 +950,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut save_error = None;
     let mut notice = None;
     let mut expanded: Option<String> = None;
+    let detail_scroll = std::cell::Cell::new(0usize);
     let mut token_usage = BTreeMap::new();
     let mut quota = None;
     let mut quota_busy = false;
@@ -946,6 +1055,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
         } else {
             candidates.iter().map(|id| (*id).clone()).collect()
         };
+        activity.tick(&tree_ids);
         let tree_rows = crate::tree::display_rows(&tree_ids, &threads, &collapsed, grouped);
         let count = tree_rows.len();
         if count == 0 {
@@ -1010,7 +1120,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     (2 + heading_lines.len() + quota_lines.len()).min(u16::MAX as usize) as u16,
                 ),
                 Constraint::Min(2),
-                Constraint::Length(5),
+                Constraint::Length(6),
             ])
             .split(frame.area());
             heading_lines.extend(quota_lines);
@@ -1075,10 +1185,14 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     _ => Style::default().fg(Color::LightBlue),
                 }
                 .add_modifier(Modifier::BOLD);
+                let extra = activity.view(id, thread, error.is_none() && !stale, lang);
                 session_row(
                     SessionDisplay {
                         id,
                         title: &title,
+                        activity: Some(&extra),
+                        detail_scroll: (expanded.as_deref() == Some(id)).then_some(&detail_scroll),
+                        height_limit: areas[1].height.saturating_sub(3) as usize,
                         dimmed: thread.and_then(Thread::parent_id)
                             .is_some_and(|parent| !tree_ids.iter().any(|id| id == parent)),
                         status: match status {
@@ -1165,6 +1279,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     Style::default()
                 },
             ));
+            footer.push(Line::raw(activity.coverage(&tree_ids, lang)));
             footer.push(Line::raw(clean(
                 connection_error
                     .as_deref()
@@ -1249,6 +1364,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     }
                 }
                 KeyCode::Down if count > 0 => {
+                    detail_scroll.set(0);
                     table_state.select(Some((table_state.selected().unwrap_or(0) + 1) % count))
                 }
                 KeyCode::Up if count > 0 => table_state.select(Some(
@@ -1272,7 +1388,14 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         )));
                     }
                 }
+                KeyCode::PageDown if expanded.is_some() => {
+                    detail_scroll.set(detail_scroll.get().saturating_add(5));
+                }
+                KeyCode::PageUp if expanded.is_some() => {
+                    detail_scroll.set(detail_scroll.get().saturating_sub(5));
+                }
                 KeyCode::Enter => {
+                    detail_scroll.set(0);
                     if let Some(id) = focused_id {
                         if expanded.as_ref() == Some(&id) {
                             expanded = None;
@@ -1315,6 +1438,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 }
                 KeyCode::Char('f' | 'ㄹ') => notice = Some(Text::SelectionLocked),
                 KeyCode::Char('r' | 'ㄱ') => {
+                    activity.refresh();
                     logging::event("manual_refresh", json!({}));
                     next_refresh = Instant::now();
                     next_quota_refresh = Instant::now();

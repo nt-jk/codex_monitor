@@ -305,3 +305,15 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 - 로컬 표시 입력에 dimmed bool을 추가했다. 현재 대상 목록과 서버의 부모 ID로 계산하며, 선택 데이터·원본 제목은 수정하지 않는다. RPC 요청/응답 필드, 오류 처리, 부모 메타데이터 조회 및 저장 경로는 기존과 동일하고 추가 API/파일 저장은 없다.
 - 자동 검증: cargo test --locked 63개 통과, 실데몬 전용 2개 ignored. 렌더링 시험으로 비포커스/포커스의 제목 색과 상태·선택 색 보존을 확인했다. cargo fmt --all --check, git diff --check, cargo clippy --all-targets --locked -- -D warnings, cargo build --release --locked 성공.
 - 실제 PTY: target/group-default-qa의 격리 복사본에서 시작 시 참고 부모 없는 평면 목록, g로 참고 부모/트리 표시, 직접 한 개 선택 후 Tab 모니터에서도 켜짐 유지, g로 끄기 및 q 종료, 재실행 후 평면 목록을 확인했다. 기본 실행 파일 옆 선택 파일은 사용하지 않았다. 실제 Windows Terminal의 색상 육안 확인은 미검증이며 색상은 TestBackend로 검증했다.
+
+
+## 2026-11-13 대기·진행 추가 정보 표시
+
+- 기존 Status를 유지하고 세션 아래에 추가 정보 행을 넣었다. 승인/입력 플래그는 함께 표시하며, 감지한 비동기 질문은 처리 여부 미확인으로 표시한다. 진행 중인 명령·MCP·도구·파일·이미지·하위 wait와 서버 전송 큐도 표시한다. 좁은 화면의 나머지 사유는 외 N개로 요약하고 Enter 상세에서 전체 사유·질문/선택지·출처·시각·부분 조회·오류를 확인한다. c 대화 화면은 기록된 질문을 표시한다.
+- 추가 조회는 상태/계정/대화와 별개의 worker 두 개다. 항목 조회 10초, 호환 full 턴/서버 큐 30초 간격이며 8 MiB 응답 제한을 둔다. 한 주기 최대 100개씩 3페이지, 중복·다른 턴·반복 cursor를 검사하고 조회 후 최신 턴을 재검증한다. 서버 큐 연결만 실험 API를 사용한다. 세션 제어·답변/승인·목표 getter·DB 직접 접근은 추가하지 않았다. 상세 API 계약과 정보 확인의 한계는 PROTOCOL_AND_STATUS.md에 기록했다.
+- 실제 80열 PTY 검증에서 상세가 표 높이를 넘으면 행 전체가 숨는 문제를 발견해 수정했다. 요약 행을 유지하고 상세 본문을 화면 높이로 제한하며 PgUp/PgDn으로 넘긴다. 표시 중 정보량이 바뀌어도 스크롤 범위를 다시 제한한다.
+- 자동 검증: cargo test --locked **75개 통과**, 실데몬 전용 **3개 ignored**. 추가 시험은 복수 플래그/불확실 질문/중복/턴 교체/도구 완료/페이지 한계/미지원에만 폴백/오류/10세션 공정 예약/느린 결과 비차단/수신 이벤트 만료/8 MiB 초과 거절/새 메서드 인수 및 금지 API 차단을 포함한다. 한·영 60/80/120열 추가 행·전체 상세 및 작은 화면 상세 스크롤 렌더링도 검증했다. cargo clippy --all-targets --locked -- -D warnings, cargo fmt --all --check, git diff --check, cargo build --release --locked 통과.
+- 실제 데몬: cargo test --locked activity::tests::live_additional_information -- --ignored --nocapture 실행. 0.167.2 Loaded 6개에서 최신 턴 조회 성공, 작업 중인 세션에서 thread/items/list 지원 확인, 측정 1~6 ms. 서버 큐 6개 조회 성공. 당시 감지 질문/큐 개수는 모두 0이었으며 실제 미답변 대기를 재현한 것은 아니다. info와 list --scope loaded --range all 회귀 조회도 성공했다.
+- 최종 PTY: target/activity-ui-qa 격리 실행 파일에서 평면 시작→Enter 상세→PgDn/PgUp→상세 닫기→g 그룹→Space 한 개 선택→Tab 모니터→Enter/g→q 정상 종료를 확인했다. 16:48:00~16:48:47 KST 로그에서 요청 119건, 실패 0건, app_exit.ok=true. 조회 메서드는 initialize, thread/loaded/list, thread/read, thread/turns/list, thread/items/list, thread/queue/list, account/rateLimits/read뿐이다. 격리 data JSON에는 직접 선택한 한 개만 저장됐다.
+- 미검증/제한: 질문·승인 동시 발생, 비어 있지 않은 서버 큐, 안전/인증/목표/재시도 등 이벤트의 실제 수신·해결은 모의 시험과 구분한다. 현재 읽기 연결에 모든 이벤트가 오는 것은 아니며 CLI 로컬 선택창·로컬 큐·질문의 실제 처리 여부는 알 수 없다. 전체 Codex 파일 쓰기 감사·장시간 부하·Windows Terminal 테마별 색상 육안 검증은 하지 않았다. 부분 조회와 기록 지연으로 놓칠 수 있는 정보가 있다.
+- 실행: .\target\release\codex-session-probe.exe. 이번 작업의 커밋·푸시는 수행하지 않았다.

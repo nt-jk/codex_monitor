@@ -115,13 +115,31 @@ fn parse(value: Value, lang: Language) -> Result<Page> {
                     }
                     ("User", text)
                 }
-                Some("agentMessage") => (
-                    "Codex",
-                    item["text"]
+                Some("agentMessage") => {
+                    let mut text = item["text"]
                         .as_str()
                         .context("Invalid agent message")?
-                        .into(),
-                ),
+                        .to_owned();
+                    if let Some(questions) = item["questions"].as_array() {
+                        for question in questions {
+                            if let Some(title) = question["title"].as_str() {
+                                text.push_str(if lang == Language::Kor {
+                                    "\n[질문 기록 · 현재 처리 여부 미확인] "
+                                } else {
+                                    "\n[Recorded question · resolution unknown] "
+                                });
+                                text.push_str(title);
+                                if let Some(options) = question["options"].as_array() {
+                                    for option in options.iter().filter_map(Value::as_str) {
+                                        text.push_str("\n- ");
+                                        text.push_str(option);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ("Codex", text)
+                }
                 _ => continue,
             };
             // String::len은 글자 수가 아닌 UTF-8 바이트 수입니다. 메시지 본문에서 최대 64 KiB를 표시합니다.

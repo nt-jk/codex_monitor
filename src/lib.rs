@@ -31,3 +31,5 @@ pub mod tui;
 pub mod usage;
 #[cfg(windows)]
 mod windows;
+
+mod activity;

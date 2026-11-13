@@ -93,6 +93,9 @@ fn role_badges_and_updated_column_fit_grouped_and_flat_rows() {
                         let title = tree_title(row, Some(t), &t.title(), &HashSet::new(), lang);
                         session_row(
                             SessionDisplay {
+                                detail_scroll: None,
+                                height_limit: usize::MAX,
+                                activity: None,
                                 dimmed: false,
                                 id: &row.id,
                                 title: &title,
@@ -420,6 +423,9 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
     let row = |id, title, expanded| {
         session_row(
             SessionDisplay {
+                detail_scroll: None,
+                height_limit: usize::MAX,
+                activity: None,
                 dimmed: false,
                 id,
                 title,
@@ -752,6 +758,9 @@ fn received_context_displays_capacity_and_last_request_separately() {
                 .draw(|frame| {
                     let row = session_row(
                         SessionDisplay {
+                            detail_scroll: None,
+                            height_limit: usize::MAX,
+                            activity: None,
                             dimmed: false,
                             id: "mock-context",
                             title: "Context test",
@@ -930,6 +939,9 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
             let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 2)).unwrap();
             let row = session_row(
                 SessionDisplay {
+                    detail_scroll: None,
+                    height_limit: usize::MAX,
+                    activity: None,
                     dimmed: false,
                     id: "hidden-thread-id",
                     title: "Title",
@@ -1027,6 +1039,9 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
             let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 3)).unwrap();
             let row = session_row(
                 SessionDisplay {
+                    detail_scroll: None,
+                    height_limit: usize::MAX,
+                    activity: None,
                     dimmed: false,
                     id: "mock",
                     title: "Title",
@@ -1203,6 +1218,9 @@ fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
                 };
                 let row = session_row(
                     SessionDisplay {
+                        detail_scroll: None,
+                        height_limit: usize::MAX,
+                        activity: None,
                         dimmed: false,
                         id: &thread.id,
                         title: "Settings test",
@@ -1311,6 +1329,9 @@ fn missing_parent_title_is_subdued_without_hiding_status_or_selection() {
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 1)).unwrap();
         let row = session_row(
             SessionDisplay {
+                detail_scroll: None,
+                height_limit: usize::MAX,
+                activity: None,
                 id: "child",
                 title: "[Sub] Child",
                 dimmed: true,
@@ -1351,5 +1372,121 @@ fn missing_parent_title_is_subdued_without_hiding_status_or_selection() {
             cells.iter().find(|c| c.symbol() == "✓").unwrap().fg,
             Color::Cyan
         );
+    }
+}
+
+#[test]
+fn activity_rows_keep_summary_columns_and_expand_all_details() {
+    for lang in [Language::Kor, Language::Eng] {
+        for width in [60, 80, 120] {
+            for expanded in [false, true] {
+                let info = crate::activity::View {
+                    confirmed: true,
+                    summaries: vec![
+                        ("승인 대기 / Approval requested".into(), true),
+                        (
+                            "질문 2개 감지 · 처리 여부 미확인 / Questions observed".into(),
+                            true,
+                        ),
+                        ("Tool running".into(), false),
+                    ],
+                    details: vec!["question-body-unique".into(), "source-unique".into()],
+                };
+                let mut terminal =
+                    Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+                let row = session_row(
+                    SessionDisplay {
+                        detail_scroll: None,
+                        height_limit: usize::MAX,
+                        id: "test-id",
+                        title: "Title",
+                        dimmed: false,
+                        activity: Some(&info),
+                        status: "Needs input",
+                        checked: "15:21:52",
+                        detail: "detail",
+                        settings: None,
+                        selected: true,
+                        focused: true,
+                        editable: true,
+                        expanded,
+                        token_usage: None,
+                    },
+                    width as usize,
+                    lang,
+                    Style::default().fg(Color::Yellow),
+                );
+                terminal
+                    .draw(|frame| {
+                        frame.render_widget(Table::new([row], [Constraint::Min(0)]), frame.area())
+                    })
+                    .unwrap();
+                let buf = terminal.backend().buffer();
+                let first: String = buf.content[..width as usize]
+                    .iter()
+                    .map(|c| c.symbol())
+                    .collect();
+                assert!(first.contains("Needs input"));
+                assert!(first.contains("15:21:52"));
+                let all: String = buf.content.iter().map(|c| c.symbol()).collect();
+                assert!(all.contains("승"));
+                assert_eq!(all.contains("question-body-unique"), expanded);
+                assert_eq!(all.contains("source-unique"), expanded);
+                assert_eq!(buf[(3, 1)].fg, Color::Yellow);
+            }
+        }
+    }
+}
+
+#[test]
+fn oversized_details_scroll_in_small_table_without_hiding_summary() {
+    let scroll = std::cell::Cell::new(0usize);
+    let info = crate::activity::View {
+        confirmed: false,
+        summaries: vec![],
+        details: (0..40).map(|i| format!("detail-{i:02}")).collect(),
+    };
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 8)).unwrap();
+    for offset in [0, 20, 1000] {
+        scroll.set(offset);
+        let row = session_row(
+            SessionDisplay {
+                id: "t",
+                title: "Visible",
+                dimmed: false,
+                activity: Some(&info),
+                detail_scroll: Some(&scroll),
+                height_limit: 8,
+                status: "Working",
+                checked: "12:34:56",
+                detail: "",
+                settings: None,
+                selected: false,
+                focused: true,
+                editable: true,
+                expanded: true,
+                token_usage: None,
+            },
+            60,
+            Language::Eng,
+            Style::default(),
+        );
+        terminal
+            .draw(|f| f.render_widget(Table::new([row], [Constraint::Min(0)]), f.area()))
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(text.starts_with("[ ]"));
+        assert!(text.contains("Visible"));
+        assert!(text.contains("PgUp/PgDn"));
+        if offset == 20 {
+            assert!(text.contains("detail-20"));
+        }
+        assert!(scroll.get() < 1000);
     }
 }

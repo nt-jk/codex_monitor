@@ -120,3 +120,68 @@ Rust TUI / Rust API layer
 thread/read의 선택적 model/reasoningEffort를 상세에 표시한다. Loaded는 현재 설정, notLoaded는 최근 저장 설정이며 per-turn execution telemetry가 아니다. 값 누락은 미제공, 메타데이터 오류/지연은 확인 불가로 표시한다. CLI JSON에는 새 필드를 직렬화하지 않는다.
 
 thread/turns/list를 조회 허용 목록에 추가했다. threadId/cursor/limit:20/sortDirection:desc/itemsView:full을 전송하고 data[].items 및 nextCursor를 읽는다. 별도 연결로 요청하고 서버/형식 오류는 그대로 화면에 표시한다. includeTurns:true/resume/구독/상태 변경/파일 직접 읽기 폴백을 추가하지 않는다. 대화는 메모리에만 보관하고 진단 로그에는 본문을 넣지 않는다. 조회는 디스크 이력을 읽는 I/O를 유발할 수 있으며 서버 내부 무변경을 파일 감사로 보장한 것은 아니다.
+
+## 2026-11-13 입력·추가 대기 누락 조사 (구현 변경 아님)
+
+사용자 캡처의 `Queued follow-up inputs / 1 question / shift+← to answer`를 설치 CLI 0.167.2의 스키마와 공식 소스 `rust-v0.167.2`에 대조했다. **작업을 막는 요청과, 작업 중 답변할 수 있는 비동기 질문은 별개**다. 캡처 당시의 원시 API 응답을 수집한 것은 아니므로 그 순간 Thread.status까지 실측했다고 해석하지 않는다.
+
+### 현재 모니터가 놓치는 부분
+
+| 대기 유형 | 서버/CLI 표현 및 현 모니터의 한계 |
+|---|---|
+| 비동기 후속 질문 | `agentMessage.questions[]`의 title/options로 전달되고 CLI가 로컬 질문 목록에 보관한다. 캡처와 같은 후속 입력 영역에 표시한다. 그 자체로 기존 두 대기 플래그에 포함되지 않으므로 Working 중에도 질문이 있을 수 있다. 현재 메타데이터 폴링은 includeTurns:false이며 대화 파서도 text만 취하고 questions는 버린다. |
+| 동기 사용자 질문 | `item/tool/requestUserInput`은 서버에서 waitingOnUserInput을 설정하므로 기존 Needs input 매핑 대상이다. 0.167.2 스키마에는 필수 isBlocking과 deprecated autoResolutionMs가 있다. 현재는 차단 여부·질문 수·내용을 표시하지 않는다. 비동기 agentMessage 질문과 같은 요청으로 취급하지 않는다. |
+| 명령·파일·권한·네트워크 승인 | 명령/파일 승인 및 `item/permissions/requestApproval`은 waitingOnApproval에 포함된다. 네트워크 승인은 명령 승인 요청의 networkApprovalContext로 구분된다. 현재는 포괄적인 승인 사유만 표시한다. |
+| MCP 입력·앱 승인·사용자 확인 | `mcpServer/elicitation/request`의 form/URL/사용자 확인 경로도 서버에서 승인 플래그를 설정한다. 현재 Needs input은 감지할 수 있지만 구체적인 요구 사항은 구별하지 못한다. 플래그만으로 어떤 앱·어떤 URL의 확인인지 복원하지 않는다. |
+| 승인과 질문 동시 대기 | 서버는 두 플래그를 함께 반환할 수 있다. 현재 waiting_reason은 Approval을 먼저 반환하므로 입력 대기 사유가 가려진다. |
+| 후속 메시지·steer 전송 대기 | CLI에 다음 도구 호출 뒤 보낼 메시지, 턴 끝에 재전송할 메시지, 일반 후속 입력 대기열이 각각 있다. 현재 모니터는 CLI 로컬 대기열을 읽지 않는다. 실험적 thread/queue/list는 서버의 별도 큐이며 모든 CLI 로컬 대기열을 반영한다고 가정할 수 없다. |
+| 하위 에이전트·도구·hook 완료 대기 | 작업 항목/이벤트에는 협업 wait, 도구 실행, hook 진행 정보가 있지만 메타데이터의 두 플래그만으로 원인을 식별할 수 없다. 현재는 보통 Working 범주만 보인다. 부모에 자식의 Needs input을 자동 전파하는 구현도 없다. |
+| 재시도·연결 복구·안전 검사 | 서버의 error.willRetry, model/safetyBuffering/updated 및 CLI 재연결 화면은 작업/연결의 진행 상황이다. 현재는 이런 대기 사유를 해석하지 않는다. 모니터 자신의 Unavailable/Stale과 원래 CLI의 재연결 대기를 혼동하면 안 된다. |
+
+### 확인 근거와 읽기 전용 확장의 경계
+
+- 설치 바이너리에서 `codex app-server generate-json-schema --out target/wait-state-research/schema` 및 `--experimental --out target/wait-state-research/schema-experimental`을 실행했다. 기본 스키마의 ThreadActiveFlag는 기존 두 값뿐이다. Thread 메타데이터에는 CLI의 미답변 질문 목록/개수나 로컬 전송 대기열 필드가 없다. 실험적 thread/queue/list는 threadId/cursor/limit → data/nextCursor 계약이며 현재 모니터에서 호출하지 않았다.
+- 공식 소스의 `tui/src/bottom_pane/pending_input_preview.rs`는 질문이 있을 때 캡처의 후속 입력 헤더를 표시한다. `tui/src/chatwidget/streaming.rs`는 실시간 agentMessage의 questions를 질문 편집기로 전달한다. `tui/src/bottom_pane/async_questions/state.rs`는 로컬 응답/건너뛰기/만료·복원 상태를 관리한다. 과거 messages의 questions 개수를 그대로 현재 미답변 개수로 표시하면 오탐할 수 있다.
+- `app-server/src/bespoke_event_handling.rs`의 RequestUserInput은 사용자 입력 guard, Exec/ApplyPatch/RequestPermissions/Elicitation은 승인 guard를 설정한다. `app-server/src/thread_status.rs`는 두 guard의 개수로 기존 대기 플래그를 만든다. 상태 변환 규칙 자체에 새 enum이 빠진 문제는 아니다.
+- 현재 `client::notification`은 토큰 알림만 해석하며, 서버 요청은 응답하지 않고 해당 조회를 오류로 종료한다. thread/read/turns/list로 상세 요청을 구독·재생받는다고 가정하지 않는다. 상태는 조회 완료 후 5초 간격이므로 사이에 생겼다가 해소된 짧은 대기도 놓칠 수 있다.
+- 후속 개선 시 공식 Status는 유지하면서 질문/승인/내부 대기를 보조 표시하는 방향이 적절하다. 질문 존재와 **현재 미답변 확정**을 구분해야 한다. 안전한 읽기 API만으로 확인할 수 없는 CLI 로컬 상태는 미확인으로 남긴다. 구독/권한 참여/resume/응답 전송은 이번 조사에서 수행하지 않았다.
+- 공식 문서: [App Server의 이벤트·승인·사용자 입력](https://learn.chatgpt.com/docs/app-server). 문서보다 설치 스키마가 더 자세한 비동기 질문/isBlocking 정의를 제공하므로 두 근거를 구분했다.
+- 검증 범위는 코드·스키마 대조다. 연결 도구로 현재 세션 목록도 읽었지만 캡처 당시의 대기를 재현하지 않았으며, 실제 질문/승인 생성·답변·해결 시험과 전체 이벤트 전달 검증은 하지 않았다. 실행 코드 변경이 없어 테스트/빌드 재실행은 하지 않았다.
+
+### 세 가지 표시 예 외에 확인한 추가 유형
+
+앞서 제시한 Working / Working·답변 대기 / Needs input·승인 대기는 전체 상태 목록이 아니다. 다음은 설치 0.167.2 스키마와 공식 소스의 추가 표시 후보이며, 새 TUI 구현이나 실제 수신 성공을 뜻하지 않는다.
+
+| 추가 유형 | 필요한 구분 / 근거 |
+|---|---|
+| 작업을 막는 질문 | Needs input·답변 대기. 작업과 병행하는 비동기 질문과 별개다. item/tool/requestUserInput의 isBlocking을 확인해야 한다. |
+| 여러 대기 동시 존재 | 질문·승인을 동시에 표시한다. 플래그 두 개가 동시에 올 수 있으므로 한 사유로 덮지 않는다. |
+| 계획 실행 여부 선택 | CLI의 Implement this plan? / Plan 유지 / 새 컨텍스트 구현 선택창. tui/src/chatwidget/plan_implementation.rs의 로컬 UI이며 서버 대기 플래그로 반드시 노출되는 상태가 아니다. 계획 항목이 있다는 이유만으로 현재 선택창이 열렸다고 판정할 수 없다. |
+| 인증·외부 확인 | model/verification, MCP elicitation의 URL/사용자 확인 요청. 일반 답변이나 명령 승인과 요구 행동이 다르다. 실제 확인 요청을 확보해야 세부 사유를 표시할 수 있다. |
+| 하위 작업 완료 대기 | CollabAgentTool=wait 및 collabAgentToolCall의 진행 상태. 일반 Working과 구별 가능한 활동 정보이나 자식이 존재한다는 이유만으로 부모를 대기 중으로 판정하지 않는다. |
+| 도구·hook·MCP 준비 | commandExecution/mcpToolCall/dynamicToolCall의 inProgress, 동기 hook/started→completed, MCP starting→ready/failed/cancelled. 작업 진행 정보이며 사용자 답변 대기로 잘못 표시하지 않는다. 비동기 hook도 별도로 구별한다. |
+| 자동 심사·안전 처리 | item/autoApprovalReview/started→completed와 model/safetyBuffering/updated. 자동 심사는 사용자의 승인 입력과 별개다. tui/src/chatwidget/safety_buffering.rs는 계속 기다리는 기본 동작과 선택적인 빠른 모델 재시도 메뉴를 구별한다. |
+| 재시도·연결 복구 | error.willRetry 및 CLI reconnect 상태. 자동 복구가 진행되는지 최종 오류로 끝났는지 구분하며, 모니터 자체 연결 오류와 섞지 않는다. |
+| 후속 입력 전송 보류 | 다음 도구 호출 이후/턴 종료 이후/일반 입력 큐를 구분한다. CLI 로컬 큐와 서버 thread/queue/list는 동일한 범위가 아니다. |
+| 목표 실행의 정지·막힘 | ThreadGoalStatus의 paused/blocked/usageLimited/budgetLimited. 목표의 상태이며 Thread.status와 독립이다. ThreadGoalGetResponse.goal은 null일 수 있으므로 목표가 없는 일반 세션에 적용하지 않는다. |
+
+- 한도 부족으로 실패/목표 제한이 발생한 경우와 **한도에 접근했다는 안내 메뉴**는 다르다. tui/src/chatwidget/rate_limits.rs의 Approaching rate limits / Switch to ... / Keep current model 메뉴가 보인다는 이유만으로 작업이 멈췄다고 판단하면 안 된다. 한도 수치만으로 대기 상태를 만들지 않는다.
+- 기본 상태 Ready(다음 지시 가능), Inactive(미로드 또는 하위 종료/오류), Error와 모니터 관측 상태 Unavailable/Stale/Unknown도 기존처럼 별도로 필요하다. 이것들은 사용자 요청 대기 건수와 같은 개념이 아니다. 목표 상태에도 complete가 있으나 세션의 영구 종료와 같지 않다.
+- 표시 설계는 공식 Status + 복수의 대기/활동 사유 + 정보의 확인 수준을 분리하는 방향이다. 사용자 조치가 필요한 질문·승인·인증을 먼저 보이게 하되, 수신하지 않은 CLI 로컬 상태는 추정해 확정 표시하지 않는다.
+- 추가 대조 근거: 기본/실험 스키마 ServerNotification, ThreadTurnsListResponse, ThreadGoalGetResponse와 rust-v0.167.2의 tui/src/chatwidget/{goal_status,mcp_startup,safety_buffering,plan_implementation,rate_limits}.rs. 신규 RPC 호출·세션 변경·UI 자동 조작은 하지 않았다. 문서 변경에 git diff --check를 적용했으며 실행 코드 변경이 없어 테스트/빌드는 재실행하지 않았다.
+
+
+## 2026-11-13 추가 정보 표시 구현 계약
+
+- 재검토 보완: waitingOnUserInput guard는 isBlocking 값과 별개로 설정된다. 플래그만으로 모든 실행이 중단됐다고 판단하지 않는다. 비동기 질문의 로컬 30초 만료/확장 시 만료 해제/답변·건너뛰기는 현재 메타데이터로 복원할 수 없다.
+- thread/goal/get은 GoalAccess::Read라도 미로드 경로에서 find_thread_path_by_id_str을 호출할 수 있다. rust-v0.167.2 rollout/src/list.rs의 이 탐색은 read_repair_rollout_path에 도달할 수 있으므로 자동 조회 허용 목록에 넣지 않았다. 목표 상태는 실제 수신 알림만 사용한다.
+- 기본 연결의 initialize는 experimentalApi:false를 유지한다. 서버 큐 전용 추가 연결만 true를 사용하며 다른 capability는 설정하지 않는다. 같은 사용자·비승격 소켓 검증을 그대로 적용한다. 추가 정보 두 연결의 WebSocket frame/message 한도는 각각 8 MiB, 기존 연결은 기존 한도다.
+- thread/turns/list: 최신 한 건에 threadId/cursor:null/limit:1/sortDirection:desc/itemsView:notLoaded를 전송한다. data[].id/status로 현재 턴을 찾는다. 진행 턴만 항목을 조회하고 조회 후 최신 턴을 다시 확인해 교체/완료된 턴의 표시를 버린다.
+- thread/items/list: threadId/turnId/cursor/limit:100/sortDirection:desc만 허용한다. data[].turnId/item과 nextCursor를 읽고 턴 불일치·형식 오류·빈/반복 cursor는 실패로 처리한다. 최대 세 페이지이며 그 뒤 cursor가 남으면 부분 조회다. 신규 메서드의 잘못된 필드/범위는 전송 전 거절한다.
+- 항목 조회의 -32601만 최신 full 턴 호환 조회로 전환한다. 일반 API 오류·연결 오류·응답 한도 초과에는 full 폴백하지 않는다. 호환 경로는 저장 이력 전체 재구성 I/O를 유발할 수 있어 30초 간격으로 제한하며, 8 MiB 초과면 조회 실패로 표시한다.
+- thread/queue/list: 전용 실험 연결에서 threadId/cursor:null/limit:100만 사용한다. data[].id를 중복 검사하고 개수와 nextCursor 존재만 보관한다. 100개 이후는 +로 표시한다. 서버 큐 본문은 표시/로그/파일에 보관하지 않는다. 미지원 또는 큐 비활성은 현재 앱 실행 중 재요청을 억제한다. CLI 로컬 큐와 동일한 것으로 해석하지 않는다.
+- 정보 worker는 한 번에 한 ID를 처리하며 총 두 worker다. 호출 완료 후 항목 10초, 호환/큐 30초에 다시 예약한다. 세션별 due 시간으로 순회하며 대상 목록 밖 캐시를 제거한다. 상태 5초/계정/대화의 기존 worker와 독립이다. 참고 부모는 추가 조회 대상이 아니다.
+- ActivitySnapshot은 턴 ID/진행 여부, 감지 질문, 종류별 inProgress 항목, 최근 활동, 부분 조회, 출처/시각을 메모리에 보관한다. 질문은 item ID 중복을 제거하고 최대 300개, 본문/옵션은 각각 1024자·20개 옵션으로 제한한다. 감지 수와 미답변 수는 구분한다. 질문/활동은 최신 턴이 진행 중이고 메타데이터도 Active일 때만 현재 표시한다.
+- 실제 수신 알림은 최대 128개로 제한하고 thread/turn 식별자를 대조한다. error.willRetry, 동기 hook, autoApprovalReview, safetyBuffering, verification, goal, MCP startup, environment 연결 알림만 해석한다. 종료 상태는 이전 시작을 대체하고 30초 지난 알림은 현재 표시하지 않는다. 구독/start/resume을 추가하지 않으므로 모든 이벤트 수신은 보장하지 않는다. 서버 요청에는 응답하지 않고 기존대로 조회 오류 처리한다.
+- 메타데이터 오류/지연이면 확정 대기 및 현재 활동을 숨긴다. 항목은 조회 주기 3배(30/90초), 큐는 90초 초과 시 현재 표시를 숨긴다. 추가 조회 오류를 기본 세션 상태 오류로 바꾸지 않는다. 빈 정상 조회/부분 조회/미수신/오류를 구별한다.
+- 세션 아래 추가 행과 Enter 상세에만 정보를 추가하고 기존 CLI info/list·선택 JSON 형식은 유지한다. 로그는 기존 EXE 옆 logs에 메서드·결과·소요 시간만 남긴다. 질문/본문/원시 응답을 디스크에 저장하지 않는다. 선택·필터·별칭 저장 이외의 작업 제어 API는 추가하지 않았다.
