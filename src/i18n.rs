@@ -1,7 +1,11 @@
+//! 화면에 표시할 한국어·영어 문구를 한곳에서 선택합니다.
+//! 언어 변경은 표시 문구에만 적용하며 RPC 필드·선택 JSON·공식 Status 이름은 유지합니다.
+
 //! Add future languages here; wire values, JSON and diagnostic events stay stable.
 use crate::model::{Range, Thread};
 use clap::ValueEnum;
 
+/// 실행 옵션으로 고르는 표시 언어입니다. 선택 JSON에는 저장하지 않습니다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Language {
     #[default]
@@ -9,6 +13,8 @@ pub enum Language {
     Eng,
 }
 impl Language {
+    /// 문구 키에 대응하는 한국어/영어 문자열을 반환합니다.
+    /// Text enum을 match로 모두 처리하므로 키를 추가하면 빠진 번역을 컴파일 단계에서 찾을 수 있습니다.
     pub fn text(self, key: Text) -> &'static str {
         let (ko, en) = match key {
             Text::About => (
@@ -124,6 +130,7 @@ impl Language {
             Self::Eng => en,
         }
     }
+    /// 기간의 한국어 이름을 반환하고 영어에서는 공통 Range::label을 사용합니다.
     pub fn range(self, range: Range) -> &'static str {
         match (self, range) {
             (Self::Kor, Range::Today) => "오늘",
@@ -133,6 +140,7 @@ impl Language {
             _ => range.label(),
         }
     }
+    /// Thread의 대기 사유만 번역합니다. Working 등 공식 상태 이름은 번역하지 않습니다.
     pub fn waiting(self, thread: &Thread) -> &'static str {
         match (self, thread.waiting_reason()) {
             (Self::Kor, "Approval") => "승인 대기",
@@ -140,10 +148,12 @@ impl Language {
             (_, reason) => reason,
         }
     }
+    /// 로깅 중지라는 고정 접두어만 번역하고 OS/내부 오류 상세는 원문으로 유지합니다.
     pub fn log_error(self, error: &str) -> String {
         error.replacen("LOGGING DISABLED", self.text(Text::LogFailed), 1)
     }
 }
+/// 문자열 자체 대신 사용하는 문구 식별자입니다. 실제 번역은 Language::text에 모읍니다.
 #[derive(Clone, Copy)]
 pub enum Text {
     About,

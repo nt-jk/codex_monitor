@@ -1,4 +1,7 @@
-//! Tests use private UDS endpoints in target/portable-tests, never the Codex socket.
+//! TUI 조회 worker와 화면 조합 함수를 모의 서버/TestBackend로 검증합니다.
+//! 대부분은 격리된 시험 소켓만 사용하며 실제 데몬 검증은 ignored 함수 한 개로 분리합니다.
+
+//! Default tests use private UDS endpoints; only the ignored live check uses the Codex socket.
 use super::*;
 use serde_json::Value;
 use std::{io, thread};
@@ -21,6 +24,7 @@ struct Harness {
     handle: thread::JoinHandle<()>,
 }
 impl Harness {
+    /// 테스트 전용 소켓 경로와 채널을 만들고 실제 세션 worker를 별도 스레드에서 시작합니다.
     fn new() -> Self {
         let dir = crate::storage::test_dir();
         let path = dir.path().join("mock.sock");
@@ -36,6 +40,8 @@ impl Harness {
             handle,
         }
     }
+    /// 가짜 선택 ID로 조회 한 번을 요청하고 제한 시간 안에 Update를 받습니다.
+    /// 자동 5초 주기를 기다리는 대신 채널로 다음 조회를 직접 주입합니다.
     fn query(&self, candidates: bool) -> Update {
         self.commands
             .send(Query {
@@ -47,17 +53,21 @@ impl Harness {
             .recv_timeout(WAIT)
             .expect("Worker did not finish query within test deadline")
     }
+    /// 조회 송신 채널을 닫아 worker의 recv 루프를 끝내고 join으로 종료를 기다립니다.
+    /// self를 값으로 받아 테스트 자원 소유권도 함께 정리합니다.
     fn finish(self) {
         drop(self.commands);
         self.handle.join().unwrap();
     }
 }
 
+/// 테스트 소켓만 열고 비차단 accept를 설정합니다. 실제 Codex 소켓은 사용하지 않습니다.
 fn listener(path: &std::path::Path) -> UnixListener {
     let listener = UnixListener::bind(path).unwrap();
     listener.set_nonblocking(true).unwrap();
     listener
 }
+/// 제한 시간 동안 시험 연결을 기다린 뒤 WebSocket과 initialize/initialized를 처리합니다.
 fn accept(listener: &UnixListener) -> MockSocket {
     let deadline = Instant::now() + WAIT;
     let stream = loop {
@@ -80,6 +90,7 @@ fn accept(listener: &UnixListener) -> MockSocket {
     receive(&mut ws, "initialized");
     ws
 }
+/// 모의 서버가 받은 메서드를 예상값과 비교해 뜻밖의 요청이 있으면 테스트를 실패시킵니다.
 fn receive(ws: &mut MockSocket, method: &str) -> Value {
     let request: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
     assert_eq!(
@@ -88,6 +99,7 @@ fn receive(ws: &mut MockSocket, method: &str) -> Value {
     );
     request
 }
+/// 요청 ID에 대응하는 JSON-RPC 성공 응답을 모의 소켓에 보냅니다.
 fn reply(ws: &mut MockSocket, request: &Value, result: Value) {
     ws.send(Message::Text(
         json!({"id":request["id"],"result":result})
@@ -96,6 +108,7 @@ fn reply(ws: &mut MockSocket, request: &Value, result: Value) {
     ))
     .unwrap();
 }
+/// Loaded 목록 조회를 받고 고정된 가짜 Thread ID 하나를 응답합니다.
 fn list(ws: &mut MockSocket) {
     let request = receive(ws, "thread/loaded/list");
     reply(
@@ -104,6 +117,7 @@ fn list(ws: &mut MockSocket) {
         json!({"data":["mock-selected"],"nextCursor":null}),
     );
 }
+/// includeTurns:false와 가짜 ID를 확인한 뒤 Working 또는 Ready 메타데이터를 응답합니다.
 fn read(ws: &mut MockSocket, active: bool) {
     let request = receive(ws, "thread/read");
     assert_eq!(
@@ -121,6 +135,7 @@ fn read(ws: &mut MockSocket, active: bool) {
         json!({"thread":{"id":"mock-selected","createdAt":0,"status":status}}),
     );
 }
+/// worker 결과에 전체 오류가 없고 기대한 단일 세션 상태가 있는지 공통 검사합니다.
 fn success(update: &Update, expected: &str) {
     assert!(
         update.error.is_none(),
@@ -133,6 +148,7 @@ fn success(update: &Update, expected: &str) {
 }
 
 #[test]
+/// 처음에는 소켓이 없다가 모의 서버가 생기면 다음 조회에서 복구되는지 검증합니다.
 fn mock_unavailable_endpoint_then_recovers() {
     let harness = Harness::new();
     let failed = harness.query(false);
@@ -146,6 +162,7 @@ fn mock_unavailable_endpoint_then_recovers() {
 }
 
 #[test]
+/// Loaded 목록 조회 중 연결이 닫히면 새 핸드셰이크 후 목록·상태를 다시 읽는지 검증합니다.
 fn mock_loaded_list_disconnect_then_reinitializes_and_recovers() {
     let harness = Harness::new();
     let listener = listener(&harness.path);
@@ -178,6 +195,8 @@ enum Fault {
     NoResponse,
 }
 
+/// 연결 종료·갑작스러운 단절·무응답을 주입해 행 오류와 다음 조회 복구를 공통 검증합니다.
+/// 모니터 복구 중에는 후보 목록 조회가 없어야 하며 실제 데몬은 건드리지 않습니다.
 fn monitor_fault_then_recovery(fault: Fault) {
     let harness = Harness::new();
     let listener = listener(&harness.path);
@@ -216,18 +235,23 @@ fn monitor_fault_then_recovery(fault: Fault) {
 }
 
 #[test]
+/// WebSocket Close 응답 후 모니터 조회가 새 연결에서 복구되는지 검증합니다.
 fn mock_monitor_close_then_recovers() {
     monitor_fault_then_recovery(Fault::Close);
 }
 #[test]
+/// Close 프레임 없이 소켓이 끊겨도 모니터 조회가 복구되는지 검증합니다.
 fn mock_monitor_abrupt_disconnect_then_recovers() {
     monitor_fault_then_recovery(Fault::AbruptDrop);
 }
 #[test]
+/// 운영 코드의 읽기 타임아웃을 거친 뒤 모니터 조회가 복구되는지 검증합니다.
 fn mock_monitor_timeout_then_recovers() {
     monitor_fault_then_recovery(Fault::NoResponse);
 }
 
+/// 실제 터미널 대신 TestBackend 메모리 화면에 두 세션을 그립니다.
+/// 상세 펼침과 포커스 배경을 검사한 뒤 화면 문자를 반환합니다.
 fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
     let row = |id, title, expanded| {
@@ -319,6 +343,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
 }
 
 #[test]
+/// 한·영 화면에서 기본 상세 숨김·펼침·세션 단위 포커스 이동 결과를 검증합니다.
 fn details_hidden_by_default_and_expand_beneath_session_in_both_languages() {
     for lang in [Language::Kor, Language::Eng] {
         let collapsed = render_sessions(false, lang, 0);
@@ -350,6 +375,7 @@ fn details_hidden_by_default_and_expand_beneath_session_in_both_languages() {
 }
 
 #[test]
+/// 긴 한글/경로 상세가 폭 안에서 줄바꿈되고 들여쓰기 외의 내용은 손실되지 않는지 검증합니다.
 fn wrapped_details_preserve_text_and_indent() {
     let original = "상세: D:\\긴경로\\example\\very-long-directory\\workspace";
     let lines = detail_lines(original, 32);
@@ -370,11 +396,13 @@ fn wrapped_details_preserve_text_and_indent() {
     assert_eq!(restored, original);
 }
 
+/// 주간 한도 조회 테스트용 JSON을 사용률과 초기화 시각으로 만듭니다.
 fn quota_fixture(used: i32, resets: i64) -> Value {
     json!({"rateLimits":{"primary":{"usedPercent":used,"windowDurationMins":10080,"resetsAt":resets}}})
 }
 
 #[test]
+/// 한·영 주간 한도 표시에서 조회 전·실패·미제공·만료·오래된 값을 구분하는지 검증합니다.
 fn weekly_display_handles_unavailable_missing_expired_and_stale_values_in_both_languages() {
     let now = DateTime::from_timestamp(1794990000, 0).unwrap();
     let good = RateLimitUpdate {
@@ -412,6 +440,7 @@ fn weekly_display_handles_unavailable_missing_expired_and_stale_values_in_both_l
 }
 
 #[test]
+/// 계정 응답을 보류한 동안 별도 연결의 세션 조회가 먼저 완료되는지 검증합니다.
 fn slow_quota_read_does_not_block_thread_monitoring() {
     let harness = Harness::new();
     let listener = listener(&harness.path);
@@ -450,6 +479,7 @@ fn slow_quota_read_does_not_block_thread_monitoring() {
 }
 
 #[test]
+/// 계정 조회 오류 후 연결을 다시 만들고 안전한 메서드로 정상 한도를 받는지 검증합니다.
 fn quota_worker_reports_error_and_reconnects_without_mutating_methods() {
     let dir = crate::storage::test_dir();
     let path = dir.path().join("quota.sock");
@@ -490,6 +520,7 @@ fn quota_worker_reports_error_and_reconnects_without_mutating_methods() {
 }
 
 #[test]
+/// 조회 대상의 토큰값만 전달하고 읽기 실패·재연결 후 예전 스냅샷을 제거하는지 검증합니다.
 fn context_snapshots_are_scoped_to_rows_and_cleared_on_reconnect() {
     let harness = Harness::new();
     let listener = listener(&harness.path);
@@ -532,6 +563,7 @@ fn context_snapshots_are_scoped_to_rows_and_cleared_on_reconnect() {
 }
 
 #[test]
+/// 한·영 상세에 한도·최근 요청 토큰·출처·시각을 표시하고 요약 막대를 중복하지 않는지 검증합니다.
 fn received_context_displays_capacity_and_last_request_separately() {
     use crate::usage::{ThreadTokenUsage, TokenUsageBreakdown};
     let observation = TokenUsageObservation {
@@ -617,6 +649,7 @@ fn received_context_displays_capacity_and_last_request_separately() {
 }
 
 #[test]
+/// 긴 주간 한도 이름과 초기화 시각이 줄바꿈 후에도 보존되는지 검증합니다.
 fn quota_wrapping_preserves_long_bucket_labels_and_reset_times() {
     let now = DateTime::from_timestamp(1794990000, 0).unwrap();
     let update = RateLimitUpdate {
@@ -653,6 +686,8 @@ fn quota_wrapping_preserves_long_bucket_labels_and_reset_times() {
 // daemon and reads only metadata plus its validated session-file paths.
 #[test]
 #[ignore = "Manual read-only verification against an existing local daemon"]
+/// 명시적으로 ignored 테스트를 선택했을 때만 기존 데몬과 실제 기록의 컨텍스트를 읽습니다.
+/// 기본 모의 테스트와 달리 실데이터를 출력하므로 자동 기본 실행에서는 제외합니다.
 fn real_readonly_context_snapshots() {
     let socket = crate::client::default_socket().unwrap();
     let mut client = Client::connect(&socket).unwrap();
@@ -690,6 +725,7 @@ fn real_readonly_context_snapshots() {
 }
 
 #[test]
+/// 한·영 헤더의 제목 → Context → 갱신 순서를 검증합니다.
 fn context_header_is_between_title_and_updated_in_both_languages() {
     for lang in [Language::Kor, Language::Eng] {
         let header = summary_line(
@@ -708,6 +744,7 @@ fn context_header_is_between_title_and_updated_in_both_languages() {
 }
 
 #[test]
+/// 여러 창 폭에서 한 줄 요약·7칸 Context·갱신 열 보존과 색/값 누락 처리를 검증합니다.
 fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
     use crate::usage::{ThreadTokenUsage, TokenUsageBreakdown};
     let mut observation = TokenUsageObservation {
@@ -794,6 +831,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
 }
 
 #[test]
+/// 한·영 주간 문구와 10칸 막대의 0%/100% 경계를 검증합니다.
 fn weekly_uses_ten_cells_and_requested_label_in_both_languages() {
     let now = DateTime::from_timestamp(1794990000, 0).unwrap();
     let update = RateLimitUpdate {
@@ -814,6 +852,7 @@ fn weekly_uses_ten_cells_and_requested_label_in_both_languages() {
 }
 
 #[test]
+/// 포커스 배경에서도 모니터 체크는 회색이고 상태 색은 유지되며 잠금 안내가 있는지 검증합니다.
 fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
     for lang in [Language::Kor, Language::Eng] {
         for editable in [true, false] {
@@ -862,6 +901,7 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
 }
 
 #[test]
+/// 한·영·화면 모드·창 폭 조합에서 제목 분리와 모드 배지·Tab 색·줄바꿈을 검증합니다.
 fn heading_separates_title_and_keeps_mode_colors_and_tab_hint_when_wrapped() {
     for lang in [Language::Kor, Language::Eng] {
         for monitor in [false, true] {

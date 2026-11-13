@@ -1,12 +1,18 @@
+//! 서버의 Thread/Status 자료형과 화면 상태·KST 날짜 필터의 공통 규칙입니다.
+//! Serde는 JSON 필드와 Rust 필드를 연결하고, 이 모듈의 계산 함수들은 네트워크/파일을 변경하지 않습니다.
+
 use chrono::{DateTime, Days, FixedOffset, Months, TimeZone, Utc};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// 이 앱의 날짜 계산에 쓰는 KST(UTC+9) 고정 시차를 반환합니다.
+/// 여기서 unwrap은 유효 범위가 확정된 9시간 상수에만 사용합니다.
 pub fn seoul() -> FixedOffset {
     FixedOffset::east_opt(9 * 3600).unwrap()
 }
 
+/// 기간 선택지입니다. serde 이름은 저장 JSON, value 이름은 CLI 인수에 사용됩니다.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, ValueEnum, PartialEq, Eq)]
 pub enum Range {
     #[serde(rename = "today")]
@@ -23,6 +29,7 @@ pub enum Range {
 }
 
 impl Range {
+    /// 기간의 공통 영문 표기를 반환합니다. `&'static str`은 프로그램 내내 유효한 문자열 참조입니다.
     pub fn label(self) -> &'static str {
         match self {
             Self::Today => "Today",
@@ -31,6 +38,7 @@ impl Range {
             Self::All => "All",
         }
     }
+    /// 기간을 오늘 → 7일 → 1개월 → 전체 순서로 순환시킵니다. 선택된 ID에는 영향을 주지 않습니다.
     pub fn next(self) -> Self {
         match self {
             Self::Today => Self::Week,
@@ -39,10 +47,13 @@ impl Range {
             Self::All => Self::Today,
         }
     }
+    /// 생성 시각이 KST 달력 기준 기간 안에 있는지 검사합니다. All은 날짜 제한 없이 허용합니다.
+    /// 최근 7일은 오늘 포함 7개 날짜이며, 한 달 전 날짜는 월말·윤년 달력 규칙으로 계산합니다.
     pub fn contains(self, created_at: i64, now: DateTime<Utc>) -> bool {
         if self == Self::All {
             return true;
         }
+        // UTC 시각을 먼저 KST 날짜로 바꿔 PC의 현지 시간대 설정과 분리합니다.
         let today = now.with_timezone(&seoul()).date_naive();
         let start = match self {
             Self::Today => today,
@@ -59,6 +70,7 @@ impl Range {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+// JSON의 type 필드로 enum 종류를 고르고, 이름은 notLoaded처럼 camelCase로 대응합니다.
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Status {
     NotLoaded,
@@ -75,6 +87,7 @@ pub enum Status {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Thread {
+    // Thread는 대화/작업 ID로 식별하며 운영체제 스레드나 PID를 담는 구조체가 아닙니다.
     pub id: String,
     pub created_at: i64,
     pub status: Status,
@@ -89,23 +102,29 @@ pub struct Thread {
     #[serde(default)]
     pub source: Value,
     // Needed only for the read-only context fallback; preserve existing CLI JSON.
+    // skip_serializing은 JSON 입력으로는 받되 CLI JSON 출력에는 넣지 않는다는 뜻입니다.
     #[serde(default, rename = "path", skip_serializing)]
     pub rollout_path: Option<std::path::PathBuf>,
 }
 
 impl Thread {
+    /// 이름이 있으면 이름을, 비어 있으면 preview를 제목으로 빌려 반환합니다.
     pub fn title(&self) -> &str {
         self.name
             .as_deref()
             .filter(|s| !s.is_empty())
             .unwrap_or(&self.preview)
     }
+    /// 부모 Thread ID 또는 source의 서브에이전트 표현으로 자식 작업 여부를 판별합니다.
+    /// 운영체제 프로세스의 부모 PID와는 관계없는 대화 메타데이터입니다.
     pub fn is_subagent(&self) -> bool {
         self.parent_thread_id.is_some()
             || self.source.get("subAgent").is_some()
             || self.source.get("subagent").is_some()
             || matches!(self.source.as_str(), Some("subAgent" | "subagent"))
     }
+    /// 원시 상태를 0.167.0 기준 공식 화면 이름으로 바꿉니다.
+    /// 대기 플래그를 일반 active보다 먼저 검사하고, 서브에이전트의 systemError는 Inactive로 표시합니다.
     pub fn label(&self) -> &'static str {
         match &self.status {
             Status::Active { active_flags }
@@ -122,6 +141,8 @@ impl Thread {
             Status::Unknown => "Unknown",
         }
     }
+    /// active의 대기 플래그에서 승인/입력 사유를 고릅니다. 둘 다 있으면 승인을 우선합니다.
+    /// 대기가 아니면 빈 문자열을 반환하며 공식 상태 이름은 label이 담당합니다.
     pub fn waiting_reason(&self) -> &'static str {
         if let Status::Active { active_flags } = &self.status {
             if active_flags.iter().any(|s| s == "waitingOnApproval") {
@@ -135,6 +156,8 @@ impl Thread {
     }
 }
 
+/// 표시 문자열의 제어 문자를 공백으로 바꿉니다.
+/// 터미널 제어 문자 정리용이며 HTML 이스케이프나 개인정보 익명화 기능은 아닙니다.
 pub fn clean(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
@@ -146,6 +169,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[test]
+    /// 공식 상태 조합과 알 수 없는 미래 상태의 Unknown 처리를 검증합니다.
     fn official_status_mapping_and_unknown() {
         for (status, source, expected) in [
             (json!({"type":"idle"}), json!("cli"), "Ready"),
@@ -181,6 +205,7 @@ mod tests {
         }
     }
     #[test]
+    /// KST 자정·연말·월말·윤년의 필터 시작 경계와 미래 시각 제외를 검증합니다.
     fn calendar_boundaries_in_seoul() {
         for (now, range, first) in [
             (

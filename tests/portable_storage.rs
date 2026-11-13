@@ -1,3 +1,6 @@
+//! 외부에서 라이브러리를 사용하는 통합 테스트입니다.
+//! 시험 EXE를 복사하고 자식 프로세스에만 가짜 환경 변수를 지정해 포터블 저장 정책을 검증합니다.
+
 use codex_session_probe::{
     logging,
     selection::{Selection, state_path},
@@ -6,6 +9,8 @@ use std::{fs, path::PathBuf, process::Command};
 
 // Runs in a copied test executable, so current_exe() exercises the production path.
 #[test]
+/// 복사한 테스트 실행 파일에서 실제 current_exe 기반 저장 경로를 검증합니다.
+/// 부모가 지정한 가짜 폴더만 사용하며 단독 실행에서는 환경 변수가 없으면 바로 반환합니다.
 fn portable_child() {
     let Some(root) = std::env::var_os("MONITOR_TEST_ROOT") else {
         return;
@@ -34,6 +39,8 @@ fn portable_child() {
 }
 
 #[test]
+/// 테스트 EXE를 복사해 다른 CWD와 가짜 환경 변수로 실행합니다.
+/// EXE 옆에만 저장하고 기존 AppData 예제 파일과 다른 폴더를 건드리지 않는지 검증합니다.
 fn executable_relative_storage_ignores_appdata_and_working_directory() {
     let base = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/portable-tests");
     fs::create_dir_all(&base).unwrap();

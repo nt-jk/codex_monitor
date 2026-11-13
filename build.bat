@@ -1,5 +1,6 @@
 @echo off
 setlocal
+rem Build helper only; it never starts or stops the monitor or the Codex daemon.
 
 if not "%~2"=="" goto usage
 if "%~1"=="" goto run
@@ -19,11 +20,13 @@ echo   clean   Clean only this app's release artifacts; keep dependencies.
 echo   --help  Show this help.
 exit /b 0
 
+rem Resolve relative paths from this script's directory, regardless of the caller's CWD.
 :run
 pushd "%~dp0" || exit /b 1
 if /i "%~1"=="clean" goto clean
 if /i "%~1"=="full" goto full
 
+rem Use locked dependencies and return Cargo's exit code through the finish label.
 :build
 set "build_jobs=%NUMBER_OF_PROCESSORS%"
 if not defined build_jobs set "build_jobs=8"
@@ -35,6 +38,7 @@ goto finish
 cargo clean -p codex-session-probe --release --locked
 goto finish
 
+rem Preserve portable data/logs before cleaning; abort the build if preservation fails.
 :full
 where pwsh.exe >nul 2>&1
 if errorlevel 1 goto full_windows_powershell

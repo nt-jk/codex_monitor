@@ -8,6 +8,8 @@ $cacheTag = $null
 $target = $null
 $cleanExit = 1
 
+# 정리/이동할 경로를 절대 경로로 검사하고 프로젝트 밖 또는 링크 경유 경로를 거부합니다.
+# 문자열을 반환하므로 이후 파일 작업은 이 함수가 확인한 경로를 그대로 사용합니다.
 function Assert-WorkspacePath([string] $path) {
     $absolute = [IO.Path]::GetFullPath($path)
     if (-not $absolute.StartsWith($repo + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
@@ -29,6 +31,7 @@ function Assert-WorkspacePath([string] $path) {
 
 Push-Location -LiteralPath $repo
 try {
+    # Cargo가 실제로 사용하는 target 위치를 읽습니다. 외부 target이면 아래 검사에서 중단합니다.
     $metadata = & cargo metadata --no-deps --format-version 1 --locked
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     $target = Assert-WorkspacePath (($metadata | ConvertFrom-Json).target_directory)
@@ -57,6 +60,7 @@ try {
             }
             New-Item -ItemType Directory -Path $backup -Force | Out-Null
         }
+        # 먼저 data/logs를 target 밖의 프로젝트 보관 폴더로 옮긴 후에만 cargo clean을 실행합니다.
         foreach ($source in $stateDirectories) {
             $relative = $source.Substring($target.Length).TrimStart('\', '/')
             $saved = Assert-WorkspacePath (Join-Path $backup $relative)
@@ -72,6 +76,7 @@ try {
     [Console]::Error.WriteLine($_.Exception.Message)
     $cleanExit = 1
 } finally {
+    # try 성공/실패와 관계없이 실행됩니다. 복원에 실패한 파일은 보관 폴더에 남깁니다.
     $restoreFailed = $false
     foreach ($entry in $moved) {
         try {

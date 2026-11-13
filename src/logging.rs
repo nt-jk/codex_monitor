@@ -1,3 +1,6 @@
+//! 뷰어 전용 JSONL 진단 로그를 EXE 옆 logs에 기록하고 크기·보존 개수를 관리합니다.
+//! OnceLock은 전역 상태를 한 번 초기화하고 Mutex는 여러 조회 스레드의 쓰기를 조율합니다.
+
 //! Viewer-only JSONL diagnostics, always beside the executable. No OS log service.
 use chrono::Utc;
 use serde_json::{Value, json};
@@ -10,6 +13,7 @@ use std::{
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const KEEP_FILES: usize = 5;
+// Option<Writer>가 None이면 기록 불가 상태이며, 오류 안내를 남기고 앱은 계속 동작합니다.
 static LOGGER: OnceLock<Mutex<State>> = OnceLock::new();
 
 #[derive(Default)]
@@ -27,6 +31,7 @@ struct Writer {
 }
 
 impl Writer {
+    /// 로그 폴더를 준비하고 실행 시각·PID로 구분되는 첫 파일을 만든 뒤 오래된 로그를 정리합니다.
     fn open(dir: PathBuf, limit: u64) -> io::Result<Self> {
         crate::storage::prepare_directory(&dir).map_err(io::Error::other)?;
         let session = format!(
@@ -46,6 +51,8 @@ impl Writer {
         writer.prune()?;
         Ok(writer)
     }
+    /// 기존 파일을 덮어쓰지 않는 create_new로 로그 한 조각을 엽니다.
+    /// Windows에서는 읽기 공유만 허용해 실행 중인 로그가 다른 뷰어에 의해 삭제되는 것을 막습니다.
     fn create(dir: &Path, session: &str, part: u64) -> io::Result<File> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
@@ -57,6 +64,8 @@ impl Writer {
         }
         options.open(dir.join(format!("monitor-{session}-{part:06}.jsonl")))
     }
+    /// monitor-*.jsonl 일반 파일을 이름순으로 정리해 최근 5개 보존을 시도합니다.
+    /// 잠겨 있거나 이미 사라진 파일은 건너뛰므로 동시 실행 중에는 일시적으로 5개를 넘을 수 있습니다.
     fn prune(&self) -> io::Result<()> {
         let mut files = Vec::new();
         for entry in fs::read_dir(&self.dir)? {
@@ -83,6 +92,8 @@ impl Writer {
         }
         Ok(())
     }
+    /// 시각·실행 식별자·이벤트·필드를 JSON 한 줄로 기록합니다.
+    /// 파일 크기 제한을 넘기기 전에 회전하고, 한 레코드 자체가 너무 크면 오류를 반환합니다.
     fn write(&mut self, event: &str, fields: Value) -> io::Result<()> {
         let mut bytes = serde_json::to_vec(&json!({
             "time":Utc::now().to_rfc3339(), "session":self.session,
@@ -105,6 +116,8 @@ impl Writer {
     }
 }
 
+/// 전역 로거를 초기화하고 panic 발생 위치만 추가 기록하는 훅을 설치합니다.
+/// 로그를 열 수 없어도 앱 실행은 계속하며 오류 문자열을 UI/CLI가 확인하도록 보관합니다.
 pub fn init() {
     let result = (|| -> anyhow::Result<Writer> {
         let dir = crate::storage::directory("logs")?;
@@ -136,6 +149,8 @@ pub fn init() {
     }));
 }
 
+/// 초기화된 로거에 이벤트를 기록합니다. 호출자는 민감한 본문을 fields에 넣지 않아야 합니다.
+/// Mutex로 동시 쓰기를 직렬화하고 쓰기 오류가 나면 이 실행의 로깅을 비활성화합니다.
 pub fn event(kind: &str, fields: Value) {
     if let Some(logger) = LOGGER.get()
         && let Ok(mut state) = logger.lock()
@@ -150,6 +165,7 @@ pub fn event(kind: &str, fields: Value) {
         }
     }
 }
+/// UI/CLI에 표시할 로깅 실패 메시지를 복제해 반환합니다. 실패가 없으면 None입니다.
 pub fn error() -> Option<String> {
     LOGGER
         .get()
@@ -157,6 +173,8 @@ pub fn error() -> Option<String> {
 }
 
 /// Deliberately excludes Display messages: API errors may contain user content.
+/// 오류 객체의 종류·코드 등 진단 정보만 JSON으로 추립니다.
+/// 서버 오류 문구에는 대화가 섞일 수 있어 Display 원문은 로그용 결과에서 제외합니다.
 pub fn failure(error: &anyhow::Error) -> Value {
     if let Some(error) = error.downcast_ref::<io::Error>() {
         json!({"kind":"io", "io_kind":format!("{:?}",error.kind()), "os_code":error.raw_os_error()})
@@ -178,6 +196,7 @@ pub fn failure(error: &anyhow::Error) -> Value {
 mod tests {
     use super::*;
     #[test]
+    /// 작은 크기 제한으로 로그 회전·5개 보존·JSONL 유효성과 다른 파일 보존을 검증합니다.
     fn beside_executable_rotation_and_retention() {
         let root = crate::storage::test_dir();
         let dir = root.path().join("logs");
@@ -207,6 +226,7 @@ mod tests {
         }
     }
     #[test]
+    /// 로그 경로 충돌 시 우회 저장하지 않고, 오류 요약에 원문 비밀값이 없는지 검증합니다.
     fn unwritable_destination_has_no_fallback_and_errors_exclude_content() {
         let root = crate::storage::test_dir();
         let dir = root.path().join("logs");

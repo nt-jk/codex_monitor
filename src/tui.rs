@@ -1,3 +1,7 @@
+//! TUI(터미널 화면)의 렌더링, 키 입력, 선택 저장과 두 조회 worker를 연결합니다.
+//! 여기의 OS 작업 스레드(std::thread)와 Codex 대화 Thread ID는 서로 다른 개념입니다.
+//! mpsc 채널은 UI → 조회 명령, worker → 조회 결과의 소유권을 전달해 공유 가변 상태를 줄입니다.
+
 use crate::{
     client::Client,
     i18n::{Language, Text},
@@ -30,21 +34,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// UI가 세션 조회 worker에 보내는 명령입니다. candidates=false이면 후보 목록을 조회하지 않습니다.
 struct Query {
     candidates: bool,
     selected: Vec<String>,
 }
+/// 목록 전체 오류와 개별 Thread 오류를 구분해 UI로 전달하는 한 번의 조회 결과입니다.
 struct Update {
     loaded: Option<Vec<String>>,
     rows: Vec<(String, std::result::Result<Thread, String>, DateTime<Utc>)>,
     error: Option<String>,
     token_usage: BTreeMap<String, TokenUsageObservation>,
 }
+/// 계정 한도 조회 결과와 조회 완료 시각입니다. 세션 조회 결과와 별도 채널을 사용합니다.
 struct RateLimitUpdate {
     result: std::result::Result<AccountRateLimits, String>,
     checked: DateTime<Utc>,
 }
 
+/// 제목·현재 화면·Tab 안내·기간·선택 수를 색이 있는 상단 줄들로 만듭니다.
+/// 문자열을 소유하는 Line을 반환하므로 렌더링 시 지역 문자열의 수명에 묶이지 않습니다.
 fn heading_lines(
     lang: Language,
     monitor: bool,
@@ -104,6 +113,8 @@ fn heading_lines(
 }
 
 // Wrap header text without dropping the mode badge or key colors.
+/// 색·굵기 정보를 유지하면서 터미널의 표시 칸 수에 맞춰 줄을 나눕니다.
+/// 한글처럼 여러 칸을 차지하는 문자는 바이트 수 대신 실제 표시 폭으로 계산합니다.
 fn wrap_styled_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     let width = width.max(1);
     let mut lines = Vec::new();
@@ -129,6 +140,8 @@ fn wrap_styled_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
+/// 계정 한도를 표시할 문장으로 바꾸고 조회 중·실패·미제공·갱신 지연을 구분합니다.
+/// 조회 후 90초 초과 또는 초기화 시각 경과 시 이전 잔여율을 숨기며 시각은 KST로 표시합니다.
 fn weekly_lines(
     update: Option<&RateLimitUpdate>,
     lang: Language,
@@ -183,11 +196,13 @@ fn weekly_lines(
 }
 #[derive(Default)]
 struct Observation {
+    // checked는 마지막 성공 시각입니다. 실패가 나도 예전 성공 시각을 현재 시각으로 바꾸지 않습니다.
     checked: Option<DateTime<Utc>>,
     error: Option<String>,
 }
 struct ScreenGuard;
 
+// 'a로 표시한 필드는 화면을 만드는 동안 원본 문자열/관측값을 빌립니다.
 struct SessionDisplay<'a> {
     id: &'a str,
     title: &'a str,
@@ -203,6 +218,8 @@ struct SessionDisplay<'a> {
 
 // Keep one table row per session, even when its cell contains several detail lines.
 // This lets arrow keys and TableState continue to refer to sessions, not detail lines.
+/// 한 세션의 요약과 선택적 상세를 하나의 Table 행으로 만듭니다.
+/// 상세가 여러 줄이어도 방향키 선택은 세션 단위이며 회색 포커스 배경은 요약 줄에만 적용합니다.
 fn session_row(
     session: SessionDisplay<'_>,
     width: usize,
@@ -316,11 +333,13 @@ fn session_row(
     Row::new([Cell::from(UiText::from(lines))]).height(height)
 }
 
+/// 남은 비율을 지정한 칸 수의 막대로 바꿉니다. 100을 넘는 비율은 100으로 제한합니다.
 fn remaining_bar(percent: u8, size: usize) -> String {
     let filled = (usize::from(percent.min(100)) * size + 50) / 100;
     format!("[{}{}]", "█".repeat(filled), "░".repeat(size - filled))
 }
 
+/// 창 폭에 따라 Context 열의 폭을 정해 좁은 화면에서도 오른쪽 갱신 시각 공간을 확보합니다.
 fn context_column_width(width: usize) -> usize {
     match width {
         60.. => 14,
@@ -328,6 +347,8 @@ fn context_column_width(width: usize) -> usize {
     }
 }
 
+/// 컨텍스트 잔여율을 7칸 막대·비율·색으로 표현하고 공간이 부족하면 비율만 표시합니다.
+/// 관측값/필수 수치가 없으면 0% 대신 —를 표시합니다.
 fn context_summary(observation: Option<&TokenUsageObservation>, width: usize) -> Line<'static> {
     let Some(observation) = observation else {
         return Line::raw(fit("—", width));
@@ -360,6 +381,8 @@ fn context_summary(observation: Option<&TokenUsageObservation>, width: usize) ->
     ])
 }
 
+/// 대상·상태·제목·Context·갱신 시각·펼침 표시를 같은 열 배치의 한 줄로 조합합니다.
+/// 헤더와 세션 행이 이 함수를 함께 사용해 열 정렬을 맞춥니다.
 fn summary_line(
     target: Span<'static>,
     status: &str,
@@ -382,6 +405,7 @@ fn summary_line(
     Line::from(spans)
 }
 
+/// 선택 여부를 체크 표시로 만들고, 모니터 화면의 변경 불가 상태는 회색으로 나타냅니다.
 fn selection_marker(selected: bool, editable: bool) -> Span<'static> {
     let style = if !editable {
         Style::default().fg(Color::Gray)
@@ -398,6 +422,8 @@ fn selection_marker(selected: bool, editable: bool) -> Span<'static> {
     )
 }
 
+/// 문자열을 표시 칸 수 기준으로 자르고 남은 칸은 공백으로 채웁니다.
+/// UTF-8 바이트 중간을 자르지 않도록 chars로 순회합니다.
 fn fit(text: &str, width: usize) -> String {
     let mut output = String::new();
     let mut used = 0;
@@ -413,10 +439,13 @@ fn fit(text: &str, width: usize) -> String {
     output
 }
 
+/// 상세 내용을 6칸 들여쓰기한 여러 줄로 만듭니다. 실제 줄바꿈은 wrapped_lines가 담당합니다.
 fn detail_lines(text: &str, width: usize) -> Vec<Line<'static>> {
     wrapped_lines(text, width, 6)
 }
 
+/// 들여쓰기를 유지하며 표시 폭에 맞게 문자를 다음 줄로 넘깁니다.
+/// 매우 좁은 창에서도 음수 크기가 되지 않도록 saturating_sub와 최소 폭을 사용합니다.
 fn wrapped_lines(text: &str, width: usize, indent: usize) -> Vec<Line<'static>> {
     let indent = width.saturating_sub(1).min(indent);
     let available = width.saturating_sub(indent).max(1);
@@ -440,12 +469,17 @@ fn wrapped_lines(text: &str, width: usize, indent: usize) -> Vec<Line<'static>> 
 #[cfg(test)]
 mod tests;
 impl Drop for ScreenGuard {
+    /// ScreenGuard가 스코프를 벗어나면 자동 호출되어 raw 모드·대체 화면·커서를 복원합니다.
+    /// 이미 종료 중이므로 복원 오류를 전파하지 않고 가능한 복원을 시도합니다.
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
     }
 }
 
+/// 채널에서 Query를 받아 세션을 조회하고 Update로 결과를 돌려주는 백그라운드 작업입니다.
+/// 선택 화면은 Loaded∪선택 ID, 모니터 화면은 선택 ID만 읽습니다.
+/// 메타데이터 오류 후에는 연결을 버려 다음 요청에서 재접속하고, 세션 자체는 변경하지 않습니다.
 fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<Update>) {
     let mut client = None;
     while let Ok(query) = commands.recv() {
@@ -464,6 +498,7 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
             } else {
                 None
             };
+            // HashSet으로 Loaded와 선택 ID의 중복을 없애 같은 세션을 한 번만 조회합니다.
             let ids: HashSet<String> = loaded
                 .iter()
                 .flatten()
@@ -486,6 +521,7 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
                 .collect();
             for (id, result, _) in &rows {
                 let Ok(thread) = result else { continue };
+                // API 알림이 있으면 우선 사용하고, 없을 때만 검증된 해당 파일을 읽습니다.
                 if token_usage.contains_key(id) {
                     continue;
                 }
@@ -510,6 +546,7 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
         let update = match operation {
             Ok(update) => {
                 if update.rows.iter().any(|(_, r, _)| r.is_err()) {
+                    // 기존 연결과 그 연결의 토큰 캐시를 함께 버려 다음 요청에서 새로 연결합니다.
                     client = None;
                 }
                 update
@@ -537,6 +574,8 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
 
 // Account reads may involve a service round trip. Keep their connection and
 // 60-second polling independent from the 5-second thread metadata worker.
+/// 계정 한도 전용 연결로 조회 요청을 처리해 느린 계정 서비스가 세션 조회를 막지 않게 합니다.
+/// 오류 후에는 다음 요청에서 재접속합니다. 60초 간격 조절은 UI 루프가 담당합니다.
 fn rate_limit_worker(
     path: PathBuf,
     commands: mpsc::Receiver<()>,
@@ -567,10 +606,14 @@ fn rate_limit_worker(
     }
 }
 
+/// 기본 언어(한국어)로 TUI를 실행하는 편의 함수입니다.
 pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
     run_with_language(socket, path, Language::default())
 }
 
+/// 선택 복원·백그라운드 조회·화면 그리기·키 입력·선택 저장을 조율하는 TUI 실행 함수입니다.
+/// 조회 완료 후 세션 5초/계정 60초 간격으로 다시 요청하며 busy 플래그로 중복 요청을 막습니다.
+/// 손상된 선택 JSON은 화면 준비 전에 오류로 반환하고, 실행 중 저장 실패는 화면에 표시합니다.
 pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Result<()> {
     anyhow::ensure!(
         io::stdout().is_terminal() && io::stdin().is_terminal(),
@@ -583,14 +626,17 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
         "selection_loaded",
         json!({"count":selection.selected_threads.len(),"filter":selection.list_filter.label()}),
     );
+    // 송신자/수신자를 각 스레드에 넘깁니다. UI가 종료해 채널이 닫히면 worker도 루프를 끝냅니다.
     let (commands, receiver) = mpsc::channel();
     let (sender, results) = mpsc::channel();
     let (quota_commands, quota_receiver) = mpsc::channel();
     let (quota_sender, quota_results) = mpsc::channel();
     let quota_socket = socket.clone();
+    // move 클로저는 캡처한 연결 경로와 채널의 소유권을 새 OS 스레드로 이동합니다.
     std::thread::spawn(move || worker(socket, receiver, sender));
     std::thread::spawn(move || rate_limit_worker(quota_socket, quota_receiver, quota_sender));
     enable_raw_mode()?;
+    // `_guard`는 사용하지 않는 변수처럼 보여도 범위가 끝날 때 Drop으로 화면을 복원합니다.
     let _guard = ScreenGuard;
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
@@ -610,6 +656,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut quota_busy = false;
     let mut next_quota_refresh = Instant::now();
     loop {
+        // 1. 필요한 조회를 예약합니다. 결과 대기는 try_recv로 처리해 키 입력을 막지 않습니다.
         if !quota_busy && Instant::now() >= next_quota_refresh {
             quota_commands.send(())?;
             quota_busy = true;
@@ -626,6 +673,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             })?;
             busy = true;
         }
+        // 2. 완료된 세션 조회를 메모리에 반영합니다. 선택 JSON은 이 단계에서 바꾸지 않습니다.
         while let Ok(update) = results.try_recv() {
             busy = false;
             next_refresh = Instant::now() + Duration::from_secs(5);
@@ -659,6 +707,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             }
         }
         let now = Utc::now();
+        // 3. 필터는 후보의 표시 여부만 바꿉니다. 모니터 대상은 selection이 계속 보존합니다.
         let mut candidates: Vec<_> = loaded
             .iter()
             .filter(|id| {
@@ -698,6 +747,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 candidates.get(index).map(|id| (*id).clone())
             }
         });
+        // 4. 현재 메모리 상태로 화면을 그립니다. 이 클로저 안에서 데몬 조회를 하지 않습니다.
         terminal.draw(|frame| {
             let mut heading_lines = heading_lines(
                 lang,
@@ -762,6 +812,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 let error = connection_error
                     .as_deref()
                     .or_else(|| observation.and_then(|o| o.error.as_deref()));
+                // 조회 오류/15초 초과 지연을 원래 Status보다 먼저 표시해 과거 상태로 오해하지 않게 합니다.
                 let status = if error.is_some() {
                     "Unavailable"
                 } else if stale {
@@ -888,6 +939,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             )));
             frame.render_widget(Paragraph::new(footer), areas[2]);
         })?;
+        // 5. 키 입력을 최대 100ms 기다립니다. 주기 조회와 렌더링은 다음 루프에서 계속됩니다.
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
         {
@@ -951,6 +1003,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     next_refresh = Instant::now();
                     next_quota_refresh = Instant::now();
                 }
+                // 모니터에서는 대상을 고정하고, 선택 화면에서만 메모리 선택을 변경합니다.
                 KeyCode::Char(' ') => {
                     if monitor {
                         notice = Some(Text::EditSelection);
@@ -970,6 +1023,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 }
                 _ => {}
             }
+            // 선택/기간이 바뀐 경우에만 파일 저장을 시도합니다. 실패해도 메모리 선택은 유지합니다.
             if changed {
                 let result = selection.save(&path);
                 logging::event(

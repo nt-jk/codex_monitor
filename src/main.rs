@@ -1,3 +1,6 @@
+//! 실행 파일의 진입점과 CLI 인수·도움말 처리입니다.
+//! Clap의 derive 매크로가 Args/Command를 명령줄 파서로 만들고 실제 동작은 라이브러리에 맡깁니다.
+
 use anyhow::{Result, bail};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
 use codex_session_probe::{
@@ -10,6 +13,8 @@ use codex_session_probe::{
 };
 use std::path::PathBuf;
 
+// Args는 프로그램 인수의 자료형이며 derive(Parser)가 파싱 코드를 생성합니다.
+// Clap은 문서 주석을 도움말로 쓰므로 기존 옵션의 /// 설명은 그대로 유지합니다.
 #[derive(Parser)]
 #[command(
     version,
@@ -46,6 +51,8 @@ enum Scope {
     Stored,
 }
 
+/// 도움말을 만들기 전에 명령줄에서 표시 언어만 먼저 읽습니다.
+/// `&[OsString]`은 인수 목록을 빌려 보는 형태이며, 실제 유효성 검사는 뒤에서 Clap이 합니다.
 fn language_hint(argv: &[std::ffi::OsString]) -> Language {
     let mut args = argv.iter().skip(1);
     let mut lang = Language::default();
@@ -68,6 +75,8 @@ fn language_hint(argv: &[std::ffi::OsString]) -> Language {
     }
     lang
 }
+/// Clap이 생성한 명령 정의에 한·영 도움말을 넣습니다.
+/// 옵션 이름과 기본값은 그대로 두고 사용자에게 보이는 설명만 바꿉니다.
 fn localized_command(lang: Language) -> clap::Command {
     let ko = lang == Language::Kor;
     let command = Args::command()
@@ -132,6 +141,8 @@ fn localized_command(lang: Language) -> clap::Command {
     localize_help(command, lang)
 }
 
+/// 한국어일 때 옵션 제목·도움말 형식을 바꾸고 하위 명령에도 재귀적으로 적용합니다.
+/// `Command`를 값으로 받아 수정된 명령을 반환하므로 호출자가 반환값을 이어서 사용합니다.
 fn localize_help(command: clap::Command, lang: Language) -> clap::Command {
     if lang == Language::Eng {
         return command;
@@ -159,6 +170,8 @@ fn localize_help(command: clap::Command, lang: Language) -> clap::Command {
         .mut_subcommands(|command| localize_help(command, lang))
 }
 
+/// 프로그램의 시작점: 인수 해석 → 로그 초기화 → 명령 실행 → 종료 결과 기록 순서입니다.
+/// `Result<()>`는 성공 시 별도 값 없이 `Ok(())`, 실패 시 오류를 돌려준다는 뜻입니다.
 fn main() -> Result<()> {
     let argv: Vec<_> = std::env::args_os().collect();
     let language = language_hint(&argv);
@@ -180,8 +193,12 @@ fn main() -> Result<()> {
     result
 }
 
+/// 해석된 명령을 실행합니다. 명령 생략 시 TUI, info는 연결 정보, list는 일회성 목록 조회입니다.
+/// Loaded의 개별 조회 실패는 모아 보고하고, Stored 조회 오류는 즉시 반환합니다.
+/// 날짜 필터·정렬은 수신 후 로컬에서 적용하며 세션을 생성하거나 재개하지 않습니다.
 fn run(args: Args) -> Result<()> {
     let lang = args.lang;
+    // Option::map은 값이 있을 때만 변환합니다. 없을 때만 기본 경로를 계산합니다.
     let socket = args.socket.map(Ok).unwrap_or_else(default_socket)?;
     match args.command.unwrap_or(Command::Tui) {
         Command::Tui => tui::run_with_language(socket, state_path()?, lang),
@@ -213,6 +230,7 @@ fn run(args: Args) -> Result<()> {
                 }
             };
             let now = chrono::Utc::now();
+            // retain은 조건에 맞는 원소만 남깁니다. 서버의 목록이나 저장된 선택은 바뀌지 않습니다.
             threads.retain(|t| range.contains(t.created_at, now));
             threads.sort_by_key(|t| std::cmp::Reverse(t.created_at));
             if json {
@@ -259,6 +277,7 @@ fn run(args: Args) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    /// 기본 한국어, 전역 언어 옵션의 위치, 잘못된 언어 및 한·영 도움말을 검증합니다.
     fn language_default_global_option_and_help() {
         assert_eq!(Args::try_parse_from(["probe"]).unwrap().lang, Language::Kor);
         for argv in [
