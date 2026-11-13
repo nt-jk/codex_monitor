@@ -37,6 +37,12 @@ fn all_wait_flags_survive_stale_or_failed_history_without_duplicate_question_wai
             "Waiting for answer"
         }));
         assert!(view.details.iter().any(|s| s.contains("어느 방향")));
+        assert!(view.summaries[1].0.contains("어느 방향?"));
+        assert!(view.summaries[0].0.contains(if lang == Language::Kor {
+            "CLI에서 확인"
+        } else {
+            "in the CLI"
+        }));
     }
     s.at = Utc::now() - chrono::Duration::seconds(31);
     assert_eq!(
@@ -78,6 +84,7 @@ fn answered_question_record_does_not_keep_a_current_wait_indicator() {
         } else {
             "Waiting for answer"
         }));
+        assert!(waiting.summaries[0].0.contains("어느 방향?"));
         let mut answered = snapshot.clone();
         answered
             .add_items(
@@ -403,6 +410,173 @@ fn observed_events_end_and_expire_without_becoming_user_approvals() {
 }
 
 #[test]
+fn goal_previews_show_status_and_objective_until_cleared_or_expired() {
+    let thread: Thread = serde_json::from_value(json!({
+        "id":"t", "createdAt":0, "status":{"type":"idle"}
+    }))
+    .unwrap();
+    for (status, ko, en) in [
+        ("active", "진행 중", "Active"),
+        ("paused", "일시 정지", "Paused"),
+        ("blocked", "진행 막힘", "Blocked"),
+        ("usageLimited", "사용 한도 도달", "Usage limit reached"),
+        ("budgetLimited", "예산 한도 도달", "Budget limit reached"),
+        ("complete", "완료", "Complete"),
+        ("futureStatus", "futureStatus", "futureStatus"),
+    ] {
+        let note = EventNote::parse(&json!({
+            "method":"thread/goal/updated",
+            "params":{"threadId":"t","goal":{"status":status,"objective":"문서 통합"}}
+        }))
+        .unwrap();
+        let mut snapshot = ActivitySnapshot::empty(false);
+        snapshot.events.push(note);
+        for (lang, expected) in [(Language::Kor, ko), (Language::Eng, en)] {
+            let view = make_view(Some(&thread), true, Some(&Ok(snapshot.clone())), None, lang);
+            assert_eq!(view.summaries.len(), 1);
+            assert!(view.summaries[0].0.contains(expected));
+            assert!(view.summaries[0].0.contains("문서 통합"));
+            assert!(!view.confirmed);
+        }
+        snapshot.events[0].at = Utc::now() - chrono::Duration::seconds(31);
+        assert!(
+            make_view(
+                Some(&thread),
+                true,
+                Some(&Ok(snapshot.clone())),
+                None,
+                Language::Kor
+            )
+            .summaries
+            .is_empty()
+        );
+        snapshot.events = vec![
+            EventNote::parse(&json!({
+                "method":"thread/goal/cleared", "params":{"threadId":"t"}
+            }))
+            .unwrap(),
+        ];
+        assert!(
+            make_view(
+                Some(&thread),
+                true,
+                Some(&Ok(snapshot)),
+                None,
+                Language::Kor
+            )
+            .summaries
+            .is_empty()
+        );
+    }
+}
+
+#[test]
+fn running_item_previews_describe_commands_tools_and_files_without_outputs() {
+    let mut snapshot = ActivitySnapshot::empty(false);
+    snapshot.running = true;
+    snapshot.add_items(&[
+        json!({"id":"c1","type":"commandExecution","status":"inProgress","command":"cargo test --locked","aggregatedOutput":"output-must-stay-hidden"}),
+        json!({"id":"c2","type":"commandExecution","status":"inProgress","command":"cargo fmt --check"}),
+        json!({"id":"m","type":"mcpToolCall","status":"inProgress","server":"example","tool":"search","arguments":{"body":"arguments-must-stay-hidden"}}),
+        json!({"id":"d","type":"dynamicToolCall","status":"inProgress","namespace":"functions","tool":"exec"}),
+        json!({"id":"f","type":"fileChange","status":"inProgress","changes":[{"path":"src/activity.rs"}]}),
+        json!({"id":"done","type":"commandExecution","status":"completed","command":"completed-must-stay-hidden"}),
+    ], &mut HashSet::new()).unwrap();
+    let mut thread = active();
+    thread.status = Status::Active {
+        active_flags: vec![],
+    };
+    for lang in [Language::Kor, Language::Eng] {
+        let view = make_view(Some(&thread), true, Some(&Ok(snapshot.clone())), None, lang);
+        assert_eq!(view.summaries.len(), 4);
+        for expected in [
+            "cargo test --locked",
+            "example/search",
+            "functions/exec",
+            "src/activity.rs",
+        ] {
+            assert!(view.summaries.iter().any(|(s, _)| s.contains(expected)));
+            assert!(view.details.iter().any(|s| s.contains(expected)));
+        }
+        let all = format!("{:?} {:?}", view.summaries, view.details);
+        for hidden in [
+            "output-must-stay-hidden",
+            "arguments-must-stay-hidden",
+            "completed-must-stay-hidden",
+        ] {
+            assert!(!all.contains(hidden));
+        }
+    }
+}
+
+#[test]
+fn event_previews_include_received_reasons_and_keep_long_text_in_details() {
+    let mut thread = active();
+    thread.status = Status::Active {
+        active_flags: vec![],
+    };
+    let mut snapshot = ActivitySnapshot::empty(false);
+    snapshot.running = true;
+    for (notification, expected) in [
+        (
+            json!({"method":"error","params":{"threadId":"t","willRetry":true,"error":{"message":"Network retry"}}}),
+            "Network retry",
+        ),
+        (
+            json!({"method":"hook/started","params":{"threadId":"t","run":{"id":"h","executionMode":"sync","status":"running","statusMessage":"Checking files"}}}),
+            "Checking files",
+        ),
+        (
+            json!({"method":"item/autoApprovalReview/started","params":{"threadId":"t","reviewId":"r","review":{"status":"inProgress","rationale":"Read only command"}}}),
+            "Read only command",
+        ),
+        (
+            json!({"method":"mcpServer/startupStatus/updated","params":{"threadId":"t","name":"example-server","status":"starting"}}),
+            "example-server",
+        ),
+    ] {
+        snapshot.events = vec![EventNote::parse(&notification).unwrap()];
+        for lang in [Language::Kor, Language::Eng] {
+            let view = make_view(Some(&thread), true, Some(&Ok(snapshot.clone())), None, lang);
+            assert_eq!(view.summaries.len(), 1);
+            assert!(view.summaries[0].0.contains(expected));
+        }
+    }
+    let objective = format!("한글\n목표\t\u{1b}{}-detail-tail", "긴 내용 ".repeat(80));
+    snapshot.events = vec![
+        EventNote::parse(&json!({
+            "method":"thread/goal/updated",
+            "params":{"threadId":"t","goal":{"status":"active","objective":objective}}
+        }))
+        .unwrap(),
+    ];
+    let view = make_view(
+        Some(&thread),
+        true,
+        Some(&Ok(snapshot.clone())),
+        None,
+        Language::Kor,
+    );
+    let summary = &view.summaries[0].0;
+    assert!(summary.contains("한글 목표"));
+    assert!(summary.ends_with('…'));
+    assert!(!summary.chars().any(char::is_control));
+    assert!(ratatui::text::Span::raw(summary).width() <= 48);
+    assert!(view.details.iter().any(|s| s.contains("-detail-tail")));
+    assert!(
+        make_view(
+            Some(&thread),
+            false,
+            Some(&Ok(snapshot)),
+            None,
+            Language::Kor
+        )
+        .summaries
+        .is_empty()
+    );
+}
+
+#[test]
 fn ten_targets_schedule_fairly_without_waiting_for_slow_results() {
     let (send, commands) = mpsc::channel();
     let (results, recv) = mpsc::channel();
@@ -450,13 +624,22 @@ fn live_additional_information() {
         let start = Instant::now();
         let result = fetch(&mut c, &id, &mut legacy);
         match result {
-            Ok(s) => println!(
-                "thread={id} active={} questions={} partial={} legacy={legacy} ms={}",
-                s.running,
-                s.questions.len(),
-                s.partial,
-                start.elapsed().as_millis()
-            ),
+            Ok(s) => {
+                let goals_with_objectives = c
+                    .take_activity_events()
+                    .iter()
+                    .filter(|e| e.thread == id && e.kind == Kind::Goal && !e.context.is_empty())
+                    .count();
+                println!(
+                    "thread={id} active={} questions={} item_previews={} goal_objectives={} partial={} legacy={legacy} ms={}",
+                    s.running,
+                    s.questions.len(),
+                    s.fact_details.len(),
+                    goals_with_objectives,
+                    s.partial,
+                    start.elapsed().as_millis()
+                );
+            }
             Err(e) => println!("thread={id} activity_error={e}"),
         };
         match queue.activity_queue(&id).and_then(parse_queue) {

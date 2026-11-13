@@ -22,6 +22,29 @@ fn short(value: &str) -> String {
     clean(value).chars().take(1024).collect()
 }
 
+/// 목록에는 한 줄의 짧은 미리보기만, 상세에는 기존 한도 안의 내용을 표시합니다.
+fn preview(label: &str, detail: &str) -> String {
+    let text = short(detail)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        return label.into();
+    }
+    let mut excerpt = String::new();
+    let mut width = 0;
+    for ch in text.chars() {
+        let size = ratatui::text::Span::raw(ch.to_string()).width();
+        if width + size > 35 {
+            excerpt.push('…');
+            break;
+        }
+        excerpt.push(ch);
+        width += size;
+    }
+    format!("{label}: {excerpt}")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Agent,
@@ -70,6 +93,7 @@ pub(crate) struct EventNote {
     kind: Kind,
     active: bool,
     detail: String,
+    context: String,
     at: DateTime<Utc>,
 }
 impl EventNote {
@@ -126,6 +150,19 @@ impl EventNote {
             .or_else(|| p["name"].as_str())
             .or_else(|| p["environmentId"].as_str())
             .unwrap_or("");
+        let context = match kind {
+            Kind::Goal => p["goal"]["objective"].as_str(),
+            Kind::Hook => p["run"]["statusMessage"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| p["run"]["eventName"].as_str()),
+            Kind::Review => p["review"]["rationale"].as_str(),
+            Kind::Verification => p["verifications"]
+                .as_array()
+                .and_then(|items| items.first())
+                .and_then(Value::as_str),
+            _ => None,
+        };
         Some(Self {
             thread,
             turn: p["turnId"].as_str().map(str::to_owned),
@@ -133,9 +170,59 @@ impl EventNote {
             kind,
             active,
             detail: short(detail),
+            context: short(context.unwrap_or("")),
             at: Utc::now(),
         })
     }
+
+    fn description(&self, lang: Language) -> String {
+        let status = match (self.kind, self.detail.as_str()) {
+            (Kind::Goal, "active") => tr(lang, "진행 중", "Active"),
+            (Kind::Goal, "paused") => tr(lang, "일시 정지", "Paused"),
+            (Kind::Goal, "blocked") => tr(lang, "진행 막힘", "Blocked"),
+            (Kind::Goal, "usageLimited") => tr(lang, "사용 한도 도달", "Usage limit reached"),
+            (Kind::Goal, "budgetLimited") => tr(lang, "예산 한도 도달", "Budget limit reached"),
+            (Kind::Goal, "complete") => tr(lang, "완료", "Complete"),
+            (Kind::Hook, "running") => tr(lang, "실행 중", "Running"),
+            (Kind::Review, "inProgress") => tr(lang, "심사 중", "In progress"),
+            _ => self.detail.clone(),
+        };
+        let context = if self.kind == Kind::Verification && self.context == "trustedAccessForCyber"
+        {
+            tr(lang, "접근 권한 인증 필요", "Access verification required")
+        } else {
+            self.context.clone()
+        };
+        if status.is_empty() {
+            context
+        } else if context.is_empty() {
+            status
+        } else {
+            format!("{status} · {context}")
+        }
+    }
+}
+
+/// 실행 중인 항목의 확인 가능한 필드만 쓰며 도구 arguments/출력 본문은 보관하지 않습니다.
+fn item_context(item: &Value) -> Option<String> {
+    let text = match item["type"].as_str()? {
+        "commandExecution" => item["command"].as_str()?.to_owned(),
+        "mcpToolCall" => format!("{}/{}", item["server"].as_str()?, item["tool"].as_str()?),
+        "dynamicToolCall" => {
+            let tool = item["tool"].as_str()?;
+            match item["namespace"].as_str().filter(|s| !s.is_empty()) {
+                Some(namespace) => format!("{namespace}/{tool}"),
+                None => tool.into(),
+            }
+        }
+        "fileChange" => item["changes"].as_array()?.first()?["path"]
+            .as_str()?
+            .to_owned(),
+        "imageGeneration" => item["revisedPrompt"].as_str()?.to_owned(),
+        _ => return None,
+    };
+    let text = short(&text);
+    (!text.trim().is_empty()).then_some(text)
 }
 
 #[derive(Clone, Debug)]
@@ -188,6 +275,7 @@ pub(crate) struct ActivitySnapshot {
     questions: Vec<Question>,
     answered: HashSet<String>,
     facts: BTreeMap<Kind, usize>,
+    fact_details: BTreeMap<Kind, String>,
     recent: Vec<String>,
     partial: bool,
     legacy: bool,
@@ -202,6 +290,7 @@ impl ActivitySnapshot {
             questions: vec![],
             answered: HashSet::new(),
             facts: BTreeMap::new(),
+            fact_details: BTreeMap::new(),
             recent: vec![],
             partial: false,
             legacy,
@@ -279,6 +368,9 @@ impl ActivitySnapshot {
                 };
                 if let Some(fact) = fact {
                     *self.facts.entry(fact).or_default() += 1;
+                    if let Some(detail) = item_context(item) {
+                        self.fact_details.entry(fact).or_insert(detail);
+                    }
                 }
             }
             if matches!(kind, "sleep" | "contextCompaction" | "plan")
@@ -644,6 +736,7 @@ fn make_view(
     lang: Language,
 ) -> View {
     let mut v = View::default();
+    let mut question_summary = None;
     if available
         && let Some(Thread {
             status: Status::Active { active_flags },
@@ -655,7 +748,21 @@ fn make_view(
             ("waitingOnUserInput", "질문 대기 중", "Waiting for answer"),
         ] {
             if active_flags.iter().any(|f| f == flag) {
-                v.summaries.push((tr(lang, ko, en), true));
+                let hint = if flag == "waitingOnUserInput" {
+                    question_summary = Some(v.summaries.len());
+                    tr(
+                        lang,
+                        "질문 내용은 CLI에서 확인",
+                        "Check the question in the CLI",
+                    )
+                } else {
+                    tr(
+                        lang,
+                        "요청 내용은 CLI에서 확인",
+                        "Check the request in the CLI",
+                    )
+                };
+                v.summaries.push((preview(&tr(lang, ko, en), &hint), true));
                 v.confirmed = true;
             }
         }
@@ -692,19 +799,20 @@ fn make_view(
                 {
                     let pending: Vec<_> = s.pending_questions().collect();
                     if !pending.is_empty() {
-                        // A non-blocking question need not set waitingOnUserInput.
-                        // Do not duplicate the authoritative flag's summary.
-                        if !matches!(thread.map(|t| &t.status), Some(Status::Active { active_flags })
-                            if active_flags.iter().any(|f| f == "waitingOnUserInput"))
-                        {
-                            v.summaries.push((
-                                if lang == Language::Kor {
-                                    format!("질문 대기 중 ({}개)", pending.len())
-                                } else {
-                                    format!("Waiting for answer ({} questions)", pending.len())
-                                },
-                                true,
-                            ));
+                        if let Some(index) = question_summary {
+                            // 확정 대기 행을 중복하지 않고 실제 수신한 질문을 덧붙입니다.
+                            v.summaries[index].0 = preview(
+                                &tr(lang, "질문 대기 중", "Waiting for answer"),
+                                &pending[0].title,
+                            );
+                        } else {
+                            // Non-blocking questions need not set waitingOnUserInput.
+                            let label = if lang == Language::Kor {
+                                format!("질문 대기 중 ({}개)", pending.len())
+                            } else {
+                                format!("Waiting for answer ({} questions)", pending.len())
+                            };
+                            v.summaries.push((preview(&label, &pending[0].title), true));
                         }
                         for q in pending {
                             v.details.push(format!("? {}", q.title));
@@ -714,8 +822,12 @@ fn make_view(
                         }
                     }
                     for (kind, count) in &s.facts {
-                        v.summaries
-                            .push((format!("{} {count}", kind.label(lang)), false));
+                        let label = format!("{} {count}", kind.label(lang));
+                        let detail = s.fact_details.get(kind).map(String::as_str).unwrap_or("");
+                        v.summaries.push((preview(&label, detail), false));
+                        if !detail.is_empty() {
+                            v.details.push(format!("{label}: {detail}"));
+                        }
                     }
                     for recent in &s.recent {
                         v.details.push(format!(
@@ -739,12 +851,15 @@ fn make_view(
                                         Some(Status::Active { .. })
                                     ))
                         {
-                            v.summaries
-                                .push((e.kind.label(lang), e.kind == Kind::Verification));
+                            let description = e.description(lang);
+                            v.summaries.push((
+                                preview(&e.kind.label(lang), &description),
+                                e.kind == Kind::Verification,
+                            ));
                             v.details.push(format!(
                                 "{}: {} [{}]",
                                 e.kind.label(lang),
-                                e.detail,
+                                description,
                                 e.at.with_timezone(&crate::model::seoul())
                                     .format("%H:%M:%S")
                             ));

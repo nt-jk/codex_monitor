@@ -196,6 +196,17 @@ thread/turns/list를 조회 허용 목록에 추가했다. threadId/cursor/limit
 - 대조 근거: [공식 App Server 문서](https://learn.chatgpt.com/docs/app-server), 설치 0.167.2 JSON 스키마와 같은 버전의 [질문 ID 생성·응답 처리](https://github.com/openai/codex/blob/rust-v0.167.2/codex-rs/tui/src/bottom_pane/async_questions/state.rs), [답변 envelope](https://github.com/openai/codex/blob/rust-v0.167.2/codex-rs/context-fragments/src/answered_question.rs). 질문 1개와 실제 답변 ID 1개가 일치하는 실제 수신도 확인했다.
 - 기록과 별개인 CLI 로컬 건너뛰기·만료·전송 전 입력 큐는 여전히 관측할 수 없다. 로컬 창의 전체 상태와 일치한다고 보장하지 않는다. 후속으로 사용자가 실제 질문 대기 화면과 답변 후 질문 행이 사라진 화면을 제공했다. 해당 세션은 답변 후에도 Working이었다. 이 사용자 확인, 에이전트의 기존 답변 수신 대조, 모의 상태 전이 시험을 구분한다.
 
+## 2026-11-13 대기·활동 내용 미리보기
+
+- RPC·구독·allowlist·요청 필드는 추가하거나 변경하지 않았다. 기존 thread/items/list 및 최신 full thread/turns/list 응답과 실제 수신 알림에 이미 있는 필드만 표시한다. thread/goal/get은 계속 호출하지 않는다. 서버 내부 조회 부작용 경계와 조회 주기는 기존 계약과 같다.
+- EventNote::parse는 thread/goal/updated의 goal.status와 goal.objective, 동기 hook의 run.statusMessage(없으면 eventName), 자동 심사의 review.rationale, model/verification의 verifications 첫 항목을 제한된 메모리에 보관한다. 기존 threadId/turnId·종료 이벤트·30초 만료 조건을 유지한다. 미수신 내용은 추정하지 않는다.
+- 목표 상태 active/paused/blocked/usageLimited/budgetLimited/complete는 한·영 문구로 표시하고 알 수 없는 값은 원문을 유지한다. 목표는 Thread.status와 독립이며 완료를 세션 종료로 바꾸지 않는다. 예: `목표 상태: 진행 중 · 문서 통합…`.
+- 현재 미답변 질문의 첫 title을 목록에 붙인다. waitingOnUserInput과 함께 감지해도 요약 행은 중복하지 않는다. 기존 질문 ID·답변 envelope 대조와 답변/턴 변경/조회 지연/실패 시 폐기를 유지한다. 플래그만 있고 질문 본문이 없으면 CLI 확인 안내를 표시한다. 승인 플래그도 요청 본문을 확보했다고 추정하지 않고 CLI 확인을 안내한다.
+- item_context는 inProgress 항목의 commandExecution.command, mcpToolCall.server/tool, dynamicToolCall.namespace/tool, fileChange.changes 첫 path, imageGeneration.revisedPrompt를 읽어 종류별 대표 한 건만 보관한다. 종류별 전체 감지 개수는 기존대로 유지한다. 완료된 항목은 현재 미리보기에 넣지 않으며 도구 arguments·실행 출력·파일 diff 본문은 새 표시 자료에 보관하지 않는다.
+- preview(label, detail)는 제어문자 정리와 공백 합치기 후 본문을 표시 폭 최대 36칸(생략 `…` 포함)으로 줄여 `종류/상태: 내용`을 만든다. 원본 필드는 각각 최대 1024자이며 Enter 상세는 이 한도 안의 내용을 유지한다. 한·영, 한글/UTF-8, 창 폭에 따른 기존 한 줄 요약과 `외 N개`를 보존한다. 기본 Status·모델·Context·선택/키/CLI JSON은 변경하지 않았다.
+- 누락/잘못된 선택적 설명 필드는 설명 없이 기존 라벨/개수를 표시한다. 기존 필수 필드 오류·추가 조회 실패 처리는 유지한다. 본문·명령·목표·사유는 메모리 표시용이며 로그/선택 JSON/새 파일에 저장하지 않는다. 추가 API나 제품 파일 직접 읽기·쓰기를 도입하지 않는다.
+- 필드 근거는 설치 CLI 0.167.2에서 이미 추출한 ThreadItemsListResponse, ThreadGoalUpdatedNotification, HookStartedNotification, ItemGuardianApprovalReviewStartedNotification, ModelVerificationNotification 스키마다. 실제 목표/사유 수신과 모의 화면 검증은 CURRENT_IMPLEMENTATION.md에서 구분한다.
+
 ## Claude Code 관측 계약 — 설계 (2026-11-13)
 
 **확인 수준:** 현재 `98c547d`의 실행 코드는 Codex 전용이다. 아래는 전달 명세의 공식 링크를 다시 열람해 확인한 문서 계약과 Adapter 설계다. 설치된 Claude의 버전/실응답/파일·프로세스 부작용을 측정하거나 Claude 명령을 실행하지 않았다. 구현 단계와 진행 조건은 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md#claude-code-관측-adapter-확장--검토-통합-2026-11-13)를 따른다.

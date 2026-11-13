@@ -1500,18 +1500,24 @@ fn activity_rows_keep_summary_columns_and_expand_all_details() {
     for lang in [Language::Kor, Language::Eng] {
         for width in [60, 80, 120] {
             for expanded in [false, true] {
-                let info = crate::activity::View {
-                    confirmed: true,
-                    summaries: vec![
-                        ("승인 대기 / Approval requested".into(), true),
+                let info =
+                    crate::activity::View {
+                        confirmed: true,
+                        summaries: vec![
                         (
-                            "질문 2개 감지 · 처리 여부 미확인 / Questions observed".into(),
+                            "승인 대기: 요청 내용은 CLI에서 확인 / Approval requested".into(),
                             true,
                         ),
-                        ("Tool running".into(), false),
+                        (
+                            "질문 대기 중 (2개): 어느 방향으로 진행할까요? / Waiting for answer"
+                                .into(),
+                            true,
+                        ),
+                        ("도구 실행 1: functions/exec / Tool running".into(), false),
+                        ("목표 상태: 진행 중 · goal-objective-unique / Goal status".into(), false),
                     ],
-                    details: vec!["question-body-unique".into(), "source-unique".into()],
-                };
+                        details: vec!["question-body-unique".into(), "source-unique".into()],
+                    };
                 let mut terminal =
                     Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
                 let row = session_row(
@@ -1553,6 +1559,7 @@ fn activity_rows_keep_summary_columns_and_expand_all_details() {
                 assert!(all.contains("승"));
                 assert_eq!(all.contains("question-body-unique"), expanded);
                 assert_eq!(all.contains("source-unique"), expanded);
+                assert_eq!(all.contains("goal-objective-unique"), expanded);
                 assert_eq!(buf[(3, 1)].fg, Color::Yellow);
             }
         }
