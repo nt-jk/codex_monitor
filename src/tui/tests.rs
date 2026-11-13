@@ -7,6 +7,51 @@ use serde_json::Value;
 use std::{io, thread};
 use tungstenite::{Message, WebSocket};
 
+#[test]
+fn session_role_badges_remain_visible_in_grouped_and_flat_views() {
+    let threads: BTreeMap<String, Thread> = [
+        ("main", json!({"source":"cli"})),
+        ("child", json!({"parentThreadId":"main"})),
+        ("orphan", json!({"source":"subAgent"})),
+    ]
+    .into_iter()
+    .map(|(id, fields)| {
+        let mut value = json!({"id":id,"createdAt":0,"status":{"type":"idle"},"name":"Same title"});
+        value
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        (id.into(), serde_json::from_value(value).unwrap())
+    })
+    .collect();
+    let ids = vec![
+        "child".into(),
+        "main".into(),
+        "orphan".into(),
+        "missing".into(),
+    ];
+    let collapsed = HashSet::new();
+    for lang in [Language::Kor, Language::Eng] {
+        for grouped in [false, true] {
+            for row in crate::tree::display_rows(&ids, &threads, &collapsed, grouped) {
+                let expected = match row.id.as_str() {
+                    "main" => Text::MainSession,
+                    "child" | "orphan" => Text::SubSession,
+                    _ => Text::UnknownSession,
+                };
+                let title = tree_title(&row, threads.get(&row.id), "Same title", &collapsed, lang);
+                assert!(title.contains(&format!("[{}] Same title", lang.text(expected))));
+                if !grouped {
+                    assert!(title.starts_with('['));
+                    assert!(!title.contains('▾'));
+                }
+            }
+        }
+    }
+    assert_eq!(threads["main"].title(), "Same title");
+    assert_eq!(threads["child"].title(), "Same title");
+}
+
 #[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
@@ -14,6 +59,85 @@ use uds_windows::{UnixListener, UnixStream};
 
 const WAIT: Duration = Duration::from_secs(12);
 type MockSocket = WebSocket<UnixStream>;
+
+#[test]
+fn role_badges_and_updated_column_fit_grouped_and_flat_rows() {
+    let threads: BTreeMap<String, Thread> = [
+        ("main", None),
+        ("child", Some("main")),
+        ("grandchild", Some("child")),
+    ]
+    .into_iter()
+    .map(|(id, parent)| {
+        (
+            id.into(),
+            serde_json::from_value(json!({
+                "id":id,"createdAt":0,"status":{"type":"idle"},
+                "parentThreadId":parent,"name":"한글 English title"
+            }))
+            .unwrap(),
+        )
+    })
+    .collect();
+    let ids = vec!["grandchild".into(), "child".into(), "main".into()];
+    for lang in [Language::Kor, Language::Eng] {
+        for grouped in [false, true] {
+            for width in [60, 80, 120] {
+                let rows = crate::tree::display_rows(&ids, &threads, &HashSet::new(), grouped);
+                let mut terminal =
+                    Terminal::new(ratatui::backend::TestBackend::new(width, 5)).unwrap();
+                let display = rows
+                    .iter()
+                    .map(|row| {
+                        let t = &threads[&row.id];
+                        let title = tree_title(row, Some(t), &t.title(), &HashSet::new(), lang);
+                        session_row(
+                            SessionDisplay {
+                                id: &row.id,
+                                title: &title,
+                                status: "Ready",
+                                checked: "15:13:37",
+                                detail: "",
+                                settings: None,
+                                selected: true,
+                                focused: false,
+                                editable: true,
+                                expanded: false,
+                                token_usage: None,
+                            },
+                            width as usize,
+                            lang,
+                            Style::default(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                terminal
+                    .draw(|frame| {
+                        frame.render_widget(Table::new(display, [Constraint::Min(0)]), frame.area())
+                    })
+                    .unwrap();
+                for (row, cells) in rows
+                    .iter()
+                    .zip(terminal.backend().buffer().content.chunks(width as usize))
+                {
+                    let text: String = cells.iter().map(|cell| cell.symbol()).collect();
+                    let role = if row.id == "main" {
+                        Text::MainSession
+                    } else {
+                        Text::SubSession
+                    };
+                    // 한글 두 칸 셀의 빈 보조 칸을 제거하고 배지와 갱신 열이 함께 보이는지 검사합니다.
+                    let compact = text.replace(' ', "");
+                    assert!(
+                        compact.contains(&format!("[{}]", lang.text(role))),
+                        "{width}: {text}"
+                    );
+                    assert!(text.ends_with("15:13:37 ▶"), "{width}: {text}");
+                }
+            }
+        }
+    }
+}
 
 struct Harness {
     // TempDir가 여기 남아 있어야 worker 종료 전 시험 소켓의 폴더가 자동 삭제되지 않습니다.

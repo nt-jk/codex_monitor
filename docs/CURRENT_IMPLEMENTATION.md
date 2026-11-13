@@ -277,3 +277,22 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 - 검증 명령: cargo test --locked (58개 통과, 실데몬 전용 2개 ignored), cargo clippy --all-targets --locked -- -D warnings, cargo build --release --locked 성공. 중첩 트리의 접기·펼치기·부모 이동, 접힌 조상 아래 신규 자식 숨김과 대상 목록 불변을 자동 검증했다.
 - 실제 .\target\release\codex-session-probe.exe를 인수 없이 PTY로 실행. 부모 참고 행에서 Left 후 세 자식이 숨고 ▸로 변경됨, 5초 주기 갱신 뒤에도 유지됨, Right 후 세 자식 복원 및 ▾ 변경, Right로 Mill 이동 후 Left로 부모 복귀, q 정상 종료를 확인했다. 기존 선택 파일은 변경하지 않았다.
 - 미검증: 별도 Windows Terminal 창 육안 확인, 실제 다단계 자손의 키 조작, 실제 선택 자식을 접은 채 장시간 관찰. 다단계 접힘은 자동 테스트로 검증했다.
+
+## 2026-11-13 그룹 보기 전환과 메인·하위 구분
+
+- 선택/모니터 목록에서 g/ㅎ로 그룹 보기를 전환하고 목록 아래 테두리에 켜짐/꺼짐을 표시한다. 기본은 기존과 같은 켜짐이다. 끄면 후보의 날짜순/모니터의 저장 선택 순서를 그대로 표시하며 참고 부모·들여쓰기·접힘 표시를 제외한다. 좌우 화살표는 그룹을 켰을 때만 동작한다. 그룹 보기와 기존 ID별 접힘은 실행 중 메모리에 유지하며 Tab/갱신으로 초기화하지 않는다. 재실행 시 켜짐/전체 펼침이다.
+- 제목 앞에 [메인]/[하위], 영어에서는 [Main]/[Sub]를 표시한다. 기존 Thread::is_subagent의 부모 ID/source 판별을 사용하며 메타데이터가 없으면 [구분 미상]/[Unknown]이다. 화면상 트리 최상위에 있더라도 source가 서브에이전트이면 하위로 표시한다. 별칭·CLI 출력·공식 Status 매핑은 변경하지 않는다.
+- 로컬 메서드 계약: tree::display_rows는 대상 ID 목록, Thread 메타데이터 맵, 접힘 ID 집합, grouped bool을 받아 표시 행을 반환한다. 해제 시 입력 대상만 같은 순서로 반환하고 참고 행을 추가하지 않는다. tree::focus_index는 새 표시 행, 이전 포커스 ID, 메타데이터를 받아 같은 ID 또는 가장 가까운 표시 조상의 인덱스를 반환한다. 조상 탐색은 32단계로 제한하며 없으면 None, 호출자는 첫 행/빈 선택으로 처리한다. tree_title은 행·선택적 Thread·제목·접힘 집합·언어를 받아 역할 배지와 분기 표시가 있는 TUI 전용 제목을 만든다. 원본/선택 데이터는 수정하지 않는다.
+- RPC 요청/응답 필드, 오류 처리, 부모 조회 및 조회 주기는 기존 구현과 동일하다. 그룹 해제 중에도 기존 메타데이터 조회는 유지한다. 보기 전환/역할 표시로 추가 API·내부 파일 접근·파일 저장은 발생하지 않는다. 선택 저장은 기존 Space/기간 변경 경로만 사용한다.
+- 자동 검증: cargo test --locked는 60개 통과, 실데몬 전용 2개 ignored. 평면 목록의 대상 순서/참고 부모 제외/접힘 무시, 그룹 복귀 시 접힘 보존과 숨겨진 자식의 조상 포커스, 빈 목록, 두 언어의 메인/하위/정보 누락 배지를 검증했다. cargo fmt --all --check, git diff --check, cargo clippy --all-targets --locked -- -D warnings 통과.
+- 빌드: 첫 cargo build --release --locked는 기존 target/release/codex-session-probe.exe가 실행 중이어서 교체 시 os error 5로 실패했다. 기존 프로세스를 종료하지 않고 cargo build --release --locked --target-dir target/group-view-build로 릴리스 빌드 성공. 새 EXE의 별도 복사본 target/release/codex-session-probe-group-view.exe도 생성했다. 이후 기존 모니터 프로세스가 종료된 상태임을 확인하고 cargo build --release --locked를 재실행하여 기본 경로 빌드까지 성공했다. 모든 산출물은 기존 .gitignore의 target/ 아래다.
+- 실제 수신/실행: 새 빌드의 info, list --scope loaded --range all, list --scope stored --range today 성공(해당 시점 Loaded 7, Stored Today 6). 기존 Stored 0 vs Loaded 2 원인을 해결했다는 뜻은 아니다. 격리 복사본 target/group-view-build/release/ui-check/codex-session-probe.exe를 PTY로 실행하여 부모 접기→g 해제 시 하위 목록 복원/평면 표시, [메인]/[하위] 구분, Space로 하위 하나 선택→Tab 모니터에서 평면 보기 유지, ㅎ로 그룹 복귀 시 이전 부모 접힘 복원 및 부모로 포커스 이동, Right 펼침/자식 이동, Enter 상세 후 g 전환에서도 상세 유지, q 정상 종료를 확인했다. 격리 선택 JSON에는 직접 선택한 한 개만 저장됐다. 기존 선택 JSON은 시험에서 변경하지 않았다.
+- 실행: .\target\release\codex-session-probe.exe. 미검증: 별도 Windows Terminal 창 육안 확인, 실제 다단계 자손의 반복 전환, 장시간 부하와 Codex 내부 파일 무변경 감사. 키 입력 시험은 기본 EXE와 같은 코드의 격리 복사본에서 수행했다.
+
+### 후속 직접 검증 (2026-11-13)
+
+- 실행 명령: .\target\group-qa-20261113\pty\codex-session-probe.exe (기본 릴리스 EXE의 격리 복사본). 실제 데몬 연결 상태로 15:12:46~15:18:16 KST, 330초 연속 실행했다. 갱신 67회/요청 287회 모두 성공했으며 q로 정상 종료했다. 요청 로그에는 initialize, thread/loaded/list, thread/read, account/rateLimits/read만 있었다. 결과 요약은 무시되는 빌드 폴더의 target/group-qa-20261113/qa-summary.json에 보관했다.
+- 실제 키 입력: 부모 접기→평면 전환 시 하위 복원, g/ㅎ 연속 40회 전환, 메인/하위 두 세션 선택→Tab 모니터 전환, 이전 접힘 복원/부모 이동, Right 펼침/자식 이동, Enter 상세 상태에서 그룹 전환, Esc 상세 닫기와 다시 접기를 확인했다. 평면/트리에서 역할 배지와 갱신 시각을 확인했고, 선택은 직접 고른 두 개로 유지됐다. 기존 기본 경로의 선택 파일은 시험 전후 모두 없었으며 새로 만들지 않았다. 시험 전 존재한 Codex 프로세스 8개는 종료 후에도 모두 살아 있었다. 이는 전체 파일 쓰기 감사나 모든 작업의 무영향을 증명한 것은 아니다.
+- 자동 검증 추가: 4단계 트리에서 그룹 해제/복귀/접기/펼치기 200회 반복 시 대상 순서, 선택하지 않은 형제 제외, 가장 가까운 표시 조상 포커스와 접힘 집합 보존을 검증했다. 한/영 60·80·120열의 실제 TestBackend 렌더링에서 메인/하위 배지와 갱신 열이 함께 보이는지 검증했다. cargo test --locked는 62개 통과/실데몬 전용 2개 ignored, cargo fmt --all --check, git diff --check, cargo clippy --all-targets --locked -- -D warnings, cargo build --release --locked 성공. 이번 후속 변경은 테스트/검증 기록이며 API 계약·실행 동작 추가 변경은 없다.
+- 별도 Windows Terminal은 CLI로 격리 EXE 실행을 시도했으나 화면 접근 도구의 창/앱 목록에 노출되지 않았고 해당 복사본 로그도 비어 있어 정상 기동/육안 확인을 통과로 판정하지 않았다. computer-use 스킬의 guidance.md에는 "Do not automate terminal applications" 제한도 있어 UI 입력을 시도하지 않았다. 시험용 EXE 프로세스만 경로와 PID를 확인하여 정리하고 기존 Windows Terminal/Codex 프로세스는 유지했다. 영어 추가 PTY 생성도 도구의 pwsh 프로세스 생성 단계 os error 5로 실패하여 영어 실키 입력 결과로 계산하지 않았다. 보안 설정 변경은 없었다.
+- 남은 검증: Windows Terminal의 실제 화면 확인, 실제 다단계 자손 입력(모의 4단계는 통과), 330초를 넘는 장시간 부하, Codex 내부 파일 쓰기 전체 감사. 이번 시험에서 확인한 범위를 위와 같이 한정한다.

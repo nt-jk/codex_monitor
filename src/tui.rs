@@ -44,6 +44,32 @@ struct Query {
     selected: Vec<String>,
 }
 
+/// 관계·역할 배지는 TUI 제목에만 붙입니다. 별칭·CLI JSON·원본 메타데이터는 바꾸지 않습니다.
+fn tree_title(
+    row: &crate::tree::TreeRow,
+    thread: Option<&Thread>,
+    title: &str,
+    collapsed: &HashSet<String>,
+    lang: Language,
+) -> String {
+    let role = match thread {
+        Some(t) if t.is_subagent() => Text::SubSession,
+        Some(_) => Text::MainSession,
+        None if row.parent.is_some() => Text::SubSession,
+        None => Text::UnknownSession,
+    };
+    let branch = if row.has_children {
+        if collapsed.contains(&row.id) {
+            "▸ "
+        } else {
+            "▾ "
+        }
+    } else {
+        ""
+    };
+    format!("{}{branch}[{}] {title}", row.prefix, lang.text(role))
+}
+
 /// 실제 줄바꿈된 행 수로 스크롤 범위를 제한하고 오른쪽에 위치 막대를 그립니다.
 /// Paragraph와 같은 폭으로 계산하므로 한글·긴 문장·창 크기 변경에도 위치가 맞습니다.
 /// 여기서는 이미 받은 한 페이지를 그릴 뿐, 다음 API 페이지를 읽거나 세션에 입력하지 않습니다.
@@ -798,6 +824,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut loaded = HashSet::new();
     let mut monitor = false;
     let mut collapsed = HashSet::new();
+    let mut grouped = true;
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut busy = false;
     let mut next_refresh = Instant::now();
@@ -909,7 +936,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
         } else {
             candidates.iter().map(|id| (*id).clone()).collect()
         };
-        let tree_rows = crate::tree::visible(crate::tree::rows(&tree_ids, &threads), &collapsed);
+        let tree_rows = crate::tree::display_rows(&tree_ids, &threads, &collapsed, grouped);
         let count = tree_rows.len();
         if count == 0 {
             table_state.select(None);
@@ -989,8 +1016,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 let title = if monitor {
                     selection.selected_threads.iter().find(|s| s.thread_id == id).map(|s| s.title(thread))
                 } else { None }.unwrap_or_else(|| thread.map(Thread::title).unwrap_or_else(|| id.into()));
-                let branch = if row.has_children { if collapsed.contains(id) { "▸ " } else { "▾ " } } else { "" };
-                let title = format!("{}{branch}{}", row.prefix, title);
+                let title = tree_title(row, thread, &title, &collapsed, lang);
                 if row.reference {
                     let label = if lang == Language::Kor { "부모 참고 · 선택 대상 아님" } else { "Parent reference · not a target" };
                     let unavailable = observations.get(id).is_some_and(|o| o.error.is_some()) || connection_error.is_some();
@@ -1095,7 +1121,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         } else {
                             Text::Threads
                         },
-                    )));
+                    )).title_bottom(lang.text(if grouped { Text::GroupingOn } else { Text::GroupingOff })));
             frame.render_stateful_widget(table, areas[1], &mut table_state);
             let mut footer: Vec<Line<'static>> = lang
                 .text(if monitor {
@@ -1216,7 +1242,15 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 KeyCode::Up if count > 0 => table_state.select(Some(
                     (table_state.selected().unwrap_or(0) + count - 1) % count,
                 )),
-                KeyCode::Left | KeyCode::Right => {
+                KeyCode::Char('g' | 'ㅎ') => {
+                    grouped = !grouped;
+                    let rows = crate::tree::display_rows(&tree_ids, &threads, &collapsed, grouped);
+                    let index = focused_row
+                        .and_then(|row| crate::tree::focus_index(&rows, &row.id, &threads))
+                        .or_else(|| (!rows.is_empty()).then_some(0));
+                    table_state.select(index);
+                }
+                KeyCode::Left | KeyCode::Right if grouped => {
                     if let Some(index) = table_state.selected() {
                         table_state.select(Some(crate::tree::navigate(
                             &tree_rows,
