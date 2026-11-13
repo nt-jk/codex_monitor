@@ -195,3 +195,68 @@ thread/turns/list를 조회 허용 목록에 추가했다. threadId/cursor/limit
 - 최신 진행 턴과 Active 메타데이터가 모두 유효할 때, 답변과 매칭되지 않은 질문은 목록에 `질문 대기 중 (N개)`와 상세 본문/선택지로 표시한다. 매칭된 질문은 현재 목록/상세에서 제거한다. waitingOnUserInput 플래그는 `질문 대기 중`으로 표시하며 이 경우 비동기 질문 요약을 중복하지 않는다. 승인 플래그와 공식 Status 매핑은 유지한다. 완료·턴 교체·정보 지연·조회 실패의 기존 폐기 조건도 유지한다.
 - 대조 근거: [공식 App Server 문서](https://learn.chatgpt.com/docs/app-server), 설치 0.167.2 JSON 스키마와 같은 버전의 [질문 ID 생성·응답 처리](https://github.com/openai/codex/blob/rust-v0.167.2/codex-rs/tui/src/bottom_pane/async_questions/state.rs), [답변 envelope](https://github.com/openai/codex/blob/rust-v0.167.2/codex-rs/context-fragments/src/answered_question.rs). 질문 1개와 실제 답변 ID 1개가 일치하는 실제 수신도 확인했다.
 - 기록과 별개인 CLI 로컬 건너뛰기·만료·전송 전 입력 큐는 여전히 관측할 수 없다. 로컬 창의 전체 상태와 일치한다고 보장하지 않는다. 후속으로 사용자가 실제 질문 대기 화면과 답변 후 질문 행이 사라진 화면을 제공했다. 해당 세션은 답변 후에도 Working이었다. 이 사용자 확인, 에이전트의 기존 답변 수신 대조, 모의 상태 전이 시험을 구분한다.
+
+## Claude Code 관측 계약 — 설계 (2026-11-13)
+
+**확인 수준:** 현재 `98c547d`의 실행 코드는 Codex 전용이다. 아래는 전달 명세의 공식 링크를 다시 열람해 확인한 문서 계약과 Adapter 설계다. 설치된 Claude의 버전/실응답/파일·프로세스 부작용을 측정하거나 Claude 명령을 실행하지 않았다. 구현 단계와 진행 조건은 [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md#claude-code-관측-adapter-확장--검토-통합-2026-11-13)를 따른다.
+
+### 조회 후보와 응답
+
+| 용도 | 명령/입력 | 문서상 출력 | 오류·부작용·지원 경계 |
+|---|---|---|---|
+| 설치 정보 | 절대경로 `claude.exe --version` | 설치 버전 문자열 | 명시적 활성화 뒤에만 진단. 자동 설치·로그인·업데이트 없음 |
+| Supervisor 진단 | `claude daemon status` | 상태·버전·소켓 위치·worker 수의 사람용 텍스트 | 미실행 시 exit 1. 안정적인 JSON으로 파싱하지 않으며 진단만으로 다음 조회의 무시작을 보장하지 않음 |
+| 세션 snapshot | `claude agents --json --all` | 세션 항목의 JSON 배열 | 실제 지원 버전과 무시작 계약 확인 전에는 호출 경로를 활성화하지 않음. exit 0의 빈 stdout은 오류, 유효한 `[]`와 구분 |
+
+공식 문서는 JSON 목록에 살아 있는 세션과 프로세스가 없어도 working/blocked인 background 작업을 포함하고, `--all`이 완료된 background 작업까지 포함한다고 설명한다. 전체 종료 interactive 대화나 내부 subagent 이력을 뜻하지 않는다. `--cwd` 범위 축소 기능은 있으나 초기 Adapter는 고정 CWD에서 전체 반환을 한 번 받아 선택 키를 추출한다. 공식 근거: [Agent view의 JSON 목록·스크립트 조회](https://code.claude.com/docs/en/agent-view#list-sessions-as-json), [CLI reference](https://code.claude.com/docs/en/cli-reference).
+
+| 필드 | 문서상 제공 조건·의미 | 파싱/표시 기준 |
+|---|---|---|
+| cwd, kind, startedAt | 기본 필드, interactive/background, Unix 밀리초 | 단위 검증 후 UTC로 변환. resume/job 전환 후 최초 시작시각 보존 여부는 미실측 |
+| id, state | background 작업의 짧은 ID와 작업 상태 | session UUID와 구분. 같은 문자열의 다른 제품/소스와 결합 금지 |
+| pid, status | 프로세스가 살아 있을 때. busy/waiting/idle | PID를 영속 선택 ID로 쓰지 않음. 필드 없음은 생존 Unknown |
+| waitingFor | status=waiting일 때의 사유 | 승인/질문·MCP 입력/sandbox/worker/dialog 등 원문과 분류 보존; 요청 payload나 응답 권한을 확보했다는 뜻이 아님 |
+| sessionId, name | 제공되는 경우 대화 UUID·이름 | 제목·cwd로 식별자를 대체하지 않음 |
+
+형식/필수 필드 오류는 전체 실패 또는 명시적인 partial로 처리한다. 행을 무음 누락하고 complete로 표시하지 않는다. 추가 필드는 수용하며 새 enum 값은 Unknown으로 남긴다. 부분 성공 시 반환되지 않은 선택의 캐시/선택을 삭제하거나 마지막 성공 시각을 새로 쓰지 않는다. 실제 fixture는 AP0에서 비식별화해 확보한다.
+
+### 작업·프로세스·관측 상태
+
+| Claude 원본 state | 공통 Status 제안 |
+|---|---|
+| working | Working |
+| blocked | Needs input |
+| done | Ready |
+| failed | Error |
+| stopped | Inactive |
+| 알 수 없는 값 | Unknown |
+
+이 매핑은 모니터 정책이며 Claude 실측 결과가 아니다. 공식 의미에서 done은 프로세스가 없어도 다음 지시를 기다릴 수 있고, blocked는 사용자 개입이 필요한 상태다. state 없는 interactive 행은 문서상 status 값과 실응답을 대조한 뒤 별도 정책으로 매핑한다. 예를 들어 busy→Working, waiting→Needs input, idle→Ready는 구현 시 검증할 정책이다. state/status가 모순되면 원시 값과 모순을 표시하고 임의 우선순위로 숨기지 않는다. [공식 state 설명](https://code.claude.com/docs/en/agent-view#read-session-state-from-a-script).
+
+원시 state/status/waitingFor, 프로세스 생존, 관측 Fresh/Stale/Unavailable/NotObserved, capability Supported/Unsupported/Unverified를 분리한다. 목록 누락은 종료가 아니며 조회 오류는 작업 Error가 아니다. 원본 source_updated_at와 모니터 observed_at도 구분한다.
+
+Codex는 공식 0.167.0 매핑을 그대로 유지한다. 특히 비동기 질문은 Working 중에도 존재할 수 있으므로 위 공통 Status에 흡수하지 않고 기존 `activity` 채널을 유지한다. 질문 ID와 답변 envelope 대조, 승인과 질문의 동시 표시, 완료/턴 교체/지연 때 폐기는 앞 절의 현재 계약이 기준이다.
+
+### 관측 부작용과 활성화 조건
+
+1. 모니터는 제품 내부 파일을 직접 쓰거나 상태 변경 명령을 보내지 않는다.
+2. 공식 조회 CLI 자체가 로그/캐시를 쓰거나 Supervisor를 시작하는지는 별도로 확인한다. 조회라는 이름만으로 제품 폴더 전체의 무변경을 주장하지 않는다.
+3. Agent view 진입 시 Supervisor가 시작된다는 공식 설명은 JSON 분기의 무시작 보장이 아니다. JSON 분기의 설치 버전 계약/구현 근거와 격리 검증을 확보한다. 기존 Supervisor가 있다는 사전 확인이나 한 번의 전후 프로세스 목록만으로 중간 종료 시의 동작까지 증명하지 않는다.
+4. 자동 시작이 확인되거나 안전한 조회를 확인하지 못한 경로는 ObservationUnsafe/미확인으로 차단한다. 실제 작업을 종료하거나 설정을 바꿔 검증하지 않는다. AP0에서 안전한 경로를 확보하지 못하면 AP1 이후 공통화 구현도 보류한다.
+
+공식 근거: [Supervisor 수명주기](https://code.claude.com/docs/en/agent-view#the-supervisor-process). 직접 외부 Rust 클라이언트용 안정적인 Supervisor 소켓 계약은 이번 검토에서 확보하지 못했다. 내부 DB/파일 파싱으로 우회하지 않는다.
+
+### CLI runner 설계
+
+- 명시적으로 활성화된 제품만 probe/poll한다. 네이티브 claude.exe의 신뢰할 수 있는 절대경로를 고정하고 인수 배열로 실행한다. `.cmd`/`.bat`/별칭·PowerShell/cmd fallback은 별도 지원 대상이며 암묵적으로 실행하지 않는다.
+- stdin은 닫고 stdout/stderr를 각각 pipe로 동시에 읽는다. CWD는 EXE 하위의 검증된 뷰어 소유 위치로 고정한다. 제품 환경은 출력/저장하지 않으며 소스에 영향을 주는 CLAUDE_CONFIG_DIR는 source_id 바인딩과 일치시킨다.
+- 초기 제안값은 전체 deadline 10초, poll 5초, stdout 4 MiB/stderr 64 KiB다. 공식 제한이 아니며 AP0 실측 후 조정한다. 같은 소스의 poll을 중첩하지 않는다.
+- 무제한 read_to_end/wait_with_output 뒤에 timeout을 검사하지 않는다. deadline은 실행·양쪽 pipe 읽기·종료·수거에 적용하며, 출력 초과·빈 stdout·malformed JSON·비정상 exit·유효한 빈 배열을 구분한다.
+- 시간/크기 초과나 앱 종료 시 자신이 생성한 조회 helper만 정리하고 wait/reap한다. 상속된 pipe 핸들을 다른 프로세스가 보유해도 reader 취소와 회수가 가능해야 한다. 무제한 reader join 또는 detach한 reader의 누적을 허용하지 않는다. 가능한 취소 방식과 정리 시간 한도를 Windows runner 구현에서 검증한다.
+- 제품 서비스/세션 PID나 이름으로 종료하거나 프로세스 트리를 무차별 종료하지 않는다. helper와 제품 수명주기를 분리할 수 없는 경로는 미지원이다.
+- 허용 명령은 검증한 --version, daemon status, agents --json --all뿐이다. claude 단독 실행·프롬프트·-p·--bg·attach·resume·respawn·stop·rm·daemon 시작/종료·권한 우회 옵션은 포함하지 않는다.
+- 전체 출력·제목·cwd·본문·credential을 로그에 넣지 않는다. 외부 문자열의 ANSI/OSC/제어문자와 길이를 제한한다. 저장 경로·제품 파일 보호·CLI/JSON 호환성은 통합 계획의 경계를 따른다.
+
+### 기능 지원 범위
+
+목록 coverage와 세션별 capability를 함께 표시한다. Codex Loaded/Stored·대화·모델/Effort·트리·Context·계정 한도는 기존대로 유지한다. Claude는 확인된 snapshot/날짜만 초기 목표이며 대화 페이지·관계·사용량은 계약/실측이 없으면 Unsupported다. `logs` 출력을 전체 대화 API로 취급하거나 같은 ID의 Codex 조회로 fallback하지 않는다. 미지원 수치는 `—`이며 0%가 아니다. 제품·계정/소스 한도는 서로 합산하지 않는다.

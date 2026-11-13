@@ -182,15 +182,154 @@ turn/start에 model/effort를 지정하면 해당 턴과 이후 기본값에 영
 
 ## 남은 할 일 — 2026-11-13 정리
 
-기준 커밋: `90b7e89`. 현재 구현·검증의 상세 근거는 [CURRENT_IMPLEMENTATION.md](CURRENT_IMPLEMENTATION.md), 대기 감지의 한계는 [PROTOCOL_AND_STATUS.md](PROTOCOL_AND_STATUS.md)를 참고한다.
+기준 커밋: `98c547d` (`v0.2`). 현재 구현·검증의 상세 근거는 [CURRENT_IMPLEMENTATION.md](CURRENT_IMPLEMENTATION.md), 대기 감지의 한계는 [PROTOCOL_AND_STATUS.md](PROTOCOL_AND_STATUS.md)를 참고한다.
 
 우선순위 순으로 진행한다. 사용자가 알린 대화 화면의 `q` 앱 종료 문제는 아래와 같이 수정·검증했다. 이후 추가 버그가 발견되면 후속 작업보다 먼저 기록·재현한다.
 
 - [x] **대화 화면 닫기/종료 일관성:** `c`로 대화를 열고 `q`를 누르면 앱 전체가 종료되던 동작을 수정했다. `q/ㅂ`·`Esc`는 대화 → 상세 순으로 한 보기씩 닫고, 목록의 `q/ㅂ`만 앱을 종료한다. `Esc` 목록 복귀와 `Ctrl+C` 전체 종료를 보존했다. 회귀 테스트 4개와 실제 PTY 4회 실행에서 확인했으며 상세 근거는 CURRENT_IMPLEMENTATION.md의 종료 키 검증 기록을 참고한다.
-- [ ] **실제 대기 감지 검증:** 비동기 질문, 동기 입력 요청, 승인 및 질문·승인 동시 발생의 실제 수신과 표시를 확인한다. 해결·턴 완료·턴 변경 후 낡은 표시가 사라지는지도 검증한다. 모의 시험과 실제 수신 결과를 구분한다. 시험을 위해 무단으로 세션·턴을 시작하거나 기존 작업을 중단하지 않는다.
+- [x] **비동기 질문의 답변 반영:** 질문 ID와 실제 답변 기록의 일치를 수신으로 확인했고, 사용자가 질문 대기 → 답변 → 같은 Working 세션에서 질문 행 제거를 확인했다. 완료·턴 변경·조회 지연의 표시 폐기는 모의 시험과 구분해 CURRENT_IMPLEMENTATION.md에 기록했다.
+- [ ] **나머지 실제 대기 감지 검증:** 동기 입력 요청, 승인 및 질문·승인 동시 발생의 실제 수신과 표시를 확인한다. 모의 시험과 실제 수신 결과를 구분한다. 시험을 위해 무단으로 세션·턴을 시작하거나 기존 작업을 중단하지 않는다.
 - [ ] **장시간 안정성 검증:** 다수 세션에서 지속 실행, 연결 끊김·복구, 메모리 사용량, 조회 부하, 추가 조회가 느릴 때 상태 갱신·키 입력 유지 여부를 확인한다. Codex 내부 파일 쓰기 감사도 별도 검증한다.
-- [ ] **감지 범위 보완:** CLI 로컬 선택창·입력 큐, 비동기 질문의 실제 처리 여부, 안전·인증·목표·재시도 이벤트를 읽기 전용으로 확인할 경로를 조사한다. 확인할 수 없는 정보는 미확인으로 남기고 과거 질문을 현재 미답변으로 확정하지 않는다.
+- [ ] **감지 범위 보완:** CLI 로컬 선택창·입력 큐·질문 건너뛰기·만료, 안전·인증·목표·재시도 이벤트를 읽기 전용으로 확인할 경로를 조사한다. 기록에 남은 질문 답변은 현재 대기에서 제외하며, 관측할 수 없는 로컬 상태는 미확인으로 남긴다.
 - [ ] **저장 세션 탐색 보완:** 접근 가능한 전체 저장 이력의 페이지 탐색·필터 범위·대화 표시 한도를 검증한다. 과거 `Stored 0 / Loaded 2` 차이의 원인 조사는 별도로 유지한다.
 - [ ] **후속 제어 기능 설계·구현:** 사용자가 착수를 요청하면 P6 Ready 지시 전송 → P7 질문 답변·승인 → P8 Working 중 추가 지시 순으로 진행한다. 현재는 정보 표시 우선이며 제어 기능은 미착수다. 구현 전에 AGENTS.md의 변경 API 금지와 허용 범위를 명시적으로 정리한다.
 
 배포용 코드 서명과 테마별 색상·실제 Windows Terminal의 시각 검증은 별도 후속 항목으로 유지한다.
+
+## Claude Code 관측 Adapter 확장 — 검토 통합 (2026-11-13)
+
+**상태: 설계 검토 완료, 구현·Claude 실측 미착수.** 전달받은 Claude Adapter 명세를 현재 `98c547d` (`v0.2`)와 대조해 이 계획, [프로토콜](PROTOCOL_AND_STATUS.md#claude-code-관측-계약--설계-2026-11-13), [테스트 계획](TEST_PLAN.md#claude-adapter-회귀-계획--미구현-2026-11-13)에 통합했다. 단독 명세의 기준 `38ac07c` 이후에는 대기·활동 표시, 모델 요약, 대화 닫기, 질문 답변 반영의 네 커밋이 추가됐다. 아래 내용은 기능 추가나 조회 명령 실행을 완료했다는 보고가 아니다.
+
+### 목적과 범위
+
+단일 Rust 실행 파일에서 기존 Codex와 조회 가능한 Claude Code 세션을 함께 관찰한다. Codex는 기존 App Server 연결을 유지하고, Claude는 공식 CLI JSON 조회의 지원 여부와 부작용부터 확인한다. 별도 Hub·수집 Agent·웹 서버·새 데몬, GUI/TypeScript 전환, 실행 파일 이름 변경, 전체 Tokio 전환이나 workspace 재구성은 필수 범위가 아니다.
+
+- 포함: 제품별 Adapter, 공통 표시 모델, 제품/연결 상태, 확인 가능한 Claude 목록·상태·시작시각·이름·cwd, 명시적 선택과 복원, 제품별 장애 격리.
+- 제외: 메시지·답변·승인 전송, 세션 생성·재개·attach·중단·삭제, 서비스 시작/종료/재시작, Hooks 설치, 제품 설정/DB 수정, 인증정보 추출, 비공식 내부 소켓/파일 포맷 조작.
+- Claude의 전체 과거 대화·트리·모델/Effort·Context·계정 한도는 확인한 계약과 실측이 있는 항목만 지원한다. 미지원은 `—` 또는 사유로 표시한다.
+- 물리 원격 호스트와 P6~P8 제어 확장은 별도 계획이다. 이 문서 통합은 해당 작업의 착수나 AGENTS.md 정책 변경을 뜻하지 않는다.
+- 기본 실행은 Codex-only다. Claude 미설치·비활성·오류가 기존 Codex 사용을 막지 않아야 한다.
+
+### 리뷰에서 보완한 사항
+
+| 항목 | 문제와 반영한 조건 |
+|---|---|
+| 최근 기능 보존 | 이전 기준의 구조 표와 공통 Snapshot에는 `activity.rs`와 질문 답변 반영 경로가 빠져 있었다. 메타데이터가 계속 Working이어도 질문 표시와 답변 후 제거가 유지되도록 별도 관측 채널·회귀 기준을 명시한다. |
+| 동시 저장 | fingerprint 비교 후 원자 교체만으로는 두 writer가 같은 원본을 검사한 뒤 서로 덮어쓰는 경합을 막지 못한다. 협력하는 새 버전 writer는 배타 잠금 안에서 재읽기·비교·백업·교체를 직렬화한다. |
+| 구현 진입 조건 | AP0의 '지원 불가 확인'도 조사 완료이지만, 그것만으로 AP1 공통화에 진입하면 Claude를 추가하지 못한 채 큰 변경만 남는다. 관측 가능 경로가 없으면 AP0에서 종료한다. |
+| 프로세스 deadline | helper를 종료·수거해도 상속된 pipe를 다른 프로세스가 잡고 있으면 reader는 끝나지 않을 수 있다. pipe 읽기 취소·reader 정리까지 제한시간에 포함하고 모의 시험으로 확인한다. |
+
+### 보존할 코드와 동작
+
+| 위치 | 변경 경계와 보존 기준 |
+|---|---|
+| `main.rs`, `i18n.rs` | 기존 `info`, `list`, `tui`, 인수 없는 실행, `--socket`, `--lang`, Codex `list --json` 형식과 한·영 표시 유지 |
+| `client.rs`, `windows.rs` | Codex 전용 Client, 조회 allowlist·요청 필드 검증·같은 사용자/비승격 상대 검증 유지 |
+| `model.rs` | Codex DTO와 공통 표시 자료를 분리하되 공식 0.167.0 Status 및 KST 날짜 규칙 유지 |
+| `tui.rs`, `tree.rs` | Space/Tab/Enter/c/ㅊ·그룹·트리, 기본 한 행 포커스, 모니터 선택 잠금, 참고 부모 구분 유지 |
+| `activity.rs`, `activity/tests.rs` | 독립 항목/큐 worker, 질문 ID·답변 대조, 복수 대기·도구 활동, 조회 실패/지연/턴 교체 폐기 유지 |
+| `history.rs` | Codex 최근 대화, n/p 페이지·세대 검사, 스크롤과 한도 표시 유지 |
+| `usage.rs`, `rollout.rs` | Codex 한도/Context와 허용된 기록 읽기 보완 유지; Claude에 의미·보정값 공유 금지 |
+| `selection.rs`, `storage.rs`, `logging.rs` | 선택 순서·별칭·필터와 EXE 옆 저장, 원자 교체, 로그의 본문 제외 유지 |
+
+질문이 남아 있으면 `질문 대기 중`, 답변 ID가 확인되면 같은 진행 턴에서도 질문 행과 현재 상세에서 제거한다. 이는 공식 Status와 별개다. `activeFlags=[]`를 공통 Working으로 바꿨다는 이유로 질문 정보까지 버리지 않는다. `q/ㅂ`·Esc는 대화와 상세부터 닫고 목록의 q만 종료하며 Ctrl+C는 즉시 종료하는 최신 계약을 보존한다. 모델 축약명·Effort 색상도 유지한다.
+
+### 최소 아키텍처
+
+```text
+기존 Rust TUI / CLI
+  → 공통 Coordinator: 복합 키, 선택, 필터, 관측 freshness, 결과 세대
+    → CodexAdapter: 기존 Client와 metadata/계정/대화/추가 정보 worker
+    → ClaudeAdapter: 독립 worker → 제한된 CLI process runner → 공식 JSON
+```
+
+기존 `std::thread`·채널·blocking Client를 재사용하고 네트워크/프로세스 조회를 TUI 루프에서 하지 않는다. `session.rs`, `providers/{mod,codex,claude,process}.rs`, `monitor.rs` 등은 제안 파일명이며 작은 변경에 불필요한 파일을 늘리지 않는다. UI는 제품 원본 JSON을 파싱하지 않고 Adapter가 만든 표시 자료를 받는다.
+
+Adapter 책임은 `probe`, `capabilities`, `poll`, 선택적 `read_history`/`read_usage`, `shutdown_observer`다. 미지원 조회는 Unsupported를 반환한다. 종료는 관측 연결과 자신이 만든 조회 helper만 정리한다. `send_message`·`approve`·`resume`·`stop`을 관측 trait에 넣지 않는다.
+
+### 공통 키와 Snapshot
+
+```text
+SessionKey = (provider, source_id, id_kind, native_id)
+provider: codex | claude_code
+source_id: 사용자·제품 저장 영역·연결 대상에 묶인 불변 논리 ID
+id_kind: thread | session | job
+native_id: 원본 ID 문자열
+```
+
+처음에는 로컬 제품별 소스 하나씩만 지원해도 된다. `local-codex`/`local-claude`는 예시이며 다른 socket·프로필·CLAUDE_CONFIG_DIR에 같은 이름을 재사용해 저장 선택을 재해석하지 않는다. 지원할 소스 바인딩과 v1 선택의 실제 연결 대상 매핑을 구현 전에 확정한다.
+
+- 선택, 상태/성공 시각, 대화·활동·큐·Context 캐시, 요청 세대, 트리 접힘과 포커스에 복합 키를 적용한다. 계정 한도는 제품·계정/소스 단위이며 세션별로 합산하지 않는다.
+- Claude는 처음부터 sessionId가 있으면 session, 없고 background id가 있으면 job을 쓴다. 둘 다 없으면 이번 실행의 임시 행으로 표시하고 영속 선택을 금지한다. PID는 저장 키가 아니다.
+- 한 항목에 job ID와 UUID가 함께 있을 때만 같은 소스의 alias 근거로 쓴다. job→UUID 전환 시 순서·별칭·체크를 보존하고 이중 행/선택을 막는다. 근거 없이는 제목/cwd/PID/시작시각 유사성으로 병합하지 않는다. 같은 복합 키의 충돌은 부분 실패로 알린다.
+- Snapshot에는 key/검증된 alias, title/cwd, UTC started_at와 의미(`ConversationOrigin`/`ProviderReportedStart`/`Unknown`), 정규화 Status와 원시 state/status, 복수 waiting reason, 프로세스 생존, parent_key/관계 역할, observed_at/source_updated_at와 capability를 둔다.
+- 모델·Effort·Context·추가 활동은 기존 Codex 자료와 관측 채널을 제품별 확장 자료로 유지한다. 공통 DTO에 없는 필드라는 이유로 기존 기능을 삭제하지 않는다.
+- `ObservationState=Fresh|Stale|Unavailable|NotObserved|Unsupported`, 제품 상태는 Connected/Degraded/NotRunning/NotInstalled/Unsupported/ObservationUnsafe/Disabled로 구분한다. 조회 오류는 작업 Error/Inactive가 아니며 목록에서 사라진 항목은 미관측이다.
+
+### 스케줄링과 화면
+
+- 제품/소스마다 metadata poll 하나만 실행한다. 수동 요청은 최신 요청으로 합치고 무제한 큐를 만들지 않는다.
+- Claude는 주기마다 JSON 목록 명령 한 번으로 선택 키를 찾는다. N개 선택에 N회 실행하지 않는다. Codex는 선택 ID만 읽는 기존 최적화와 느린 계정/대화/활동 조회 분리를 유지한다.
+- 결과에 source, 세대/sequence, 시작·종료, complete/partial을 붙인다. 늦은 결과로 새 상태를 되돌리지 않는다. partial 성공으로 누락된 행의 마지막 성공 시각까지 갱신하지 않는다.
+- 제품별 backoff와 오류 표시를 적용한다. 초기 freshness는 마지막 성공부터 `max(조회 간격×3, deadline+조회 간격)`이며 monotonic clock으로 계산한다. 명확한 실패는 즉시 알린다. 기존 Codex의 채널별 freshness 규칙은 별도 유지한다.
+- 후보 화면에 Codex/Claude/All 표시 필터를 추가하되 활성화 옵션과 구분한다. All로 전환해 disabled 제품을 실행하지 않는다. 모니터는 선택한 모든 제품을 표시한다. 필터·트리 접기·누락으로 선택을 지우지 않는다.
+- `f` 기간, `g` 그룹, 대화 `p` 등 현행 키와 충돌하지 않게 새 키를 정하고 한·영으로 문서화한다. 다른 제품의 history/usage로 fallback하지 않는다.
+- UTC 단위를 Adapter에서 통일하고 KST 오늘/7일/달력 1개월/전체 규칙을 유지한다. Claude의 startedAt가 최초 대화 시각인지 확인 전에는 ProviderReportedStart로 표기한다. 날짜 미확인 수를 알리고 now로 채우지 않는다. 선택된 대상은 날짜와 무관하게 유지한다.
+
+### 선택 JSON v1 → v2 제안
+
+파일은 기존 `data/selected-threads.json`을 유지한다. 현재 v1은 `schema_version:1`, `timezone:"Asia/Seoul"`, 문자열 enum `list_filter`, `selected_threads:[{thread_id,label}]`다. 새 로더는 v1을 메모리에서 Codex 선택으로 해석하고 읽기만으로 파일을 변경하지 않는다.
+
+```json
+{
+  "schema_version": 2,
+  "timezone": "Asia/Seoul",
+  "list_filter": "all",
+  "provider_filter": "all",
+  "selected_sessions": [
+    {
+      "key": {
+        "provider": "codex",
+        "source_id": "local-codex",
+        "id_kind": "thread",
+        "native_id": "example-thread-id"
+      },
+      "label": "기존 작업"
+    }
+  ]
+}
+```
+
+이 JSON은 뷰어 스키마 제안이다. Claude 원본 응답 예시가 아니다. alias 영속화가 필요하면 검증된 관계의 확장 필드를 정의한다.
+
+1. 파일이 없을 때만 기본값을 쓰며 손상·미지원 schema·빈 ID·중복 복합 키·권한 오류를 덮어쓰지 않는다. 기존 순서·별칭·기간·timezone·선택 수를 유지한다.
+2. v1의 custom socket/프로필을 실제 기존 연결 대상으로 명시적으로 매핑한다. 타 제품이 비활성·미설치여도 해당 선택을 보존한다.
+3. 첫 v2 저장 전에 변환 안내와 사용자 확인을 받고 원래 바이트를 같은 `data/`의 충돌 없는 `.v1.bak`에 보관한다. 백업 실패 시 중단한다.
+4. 새 버전 writer는 같은 `data/`의 공통 잠금 파일에 OS 배타 잠금을 얻은 뒤 파일 재읽기/fingerprint 비교 → 백업 → 직렬화·검증·동기화 → 원자 교체 → fingerprint 갱신을 수행한다. 잠금 실패나 외부 변경은 저장을 거절하고 미저장을 알린다. 파일 존재만으로 잠금 소유를 판단하거나 잠금 파일을 임의 삭제하지 않는다.
+5. 잠금에 참여하지 않는 구버전과의 동시 저장까지 보호한다고 주장하지 않는다. 구버전 동시 실행은 이전 지원 범위에서 제외한다. fingerprint는 외부 변경 감지의 보완이며 원자적 compare-and-swap이 아니다.
+6. 교체 실패 시 원본을 보존하며 다른 저장 경로로 우회하지 않는다. 롤백은 앱 종료 후 v1 백업 복원이다. 구버전이 v2를 읽을 수 있다고 가정하지 않는다.
+
+실제 스키마 구현 전에 AGENTS.md의 선택 저장 허용 범위를 v2·백업·잠금 파일까지 명시해야 한다. 이번 문서 통합에서는 AGENTS.md, 선택 파일, 실행 코드를 바꾸지 않는다.
+
+### CLI와 저장·보안 경계
+
+기존 명령 의미와 Codex JSON은 유지한다. `claude-info`, `claude-list --json`, `tui --providers codex,claude`, `--claude-exe <절대경로>`는 추가 인터페이스 후보이며 아직 없다. 진단 stdout은 JSON으로 유지하고 토큰/비밀번호 인수는 추가하지 않는다. 초기 설정은 CLI 옵션으로 충분하며 제품 설정 파일을 바꾸지 않는다.
+
+모든 뷰어 저장과 임시/백업/잠금 파일은 EXE 하위 data/, 로그는 logs/다. 제품 저장 폴더·CODEX_HOME·CLAUDE_CONFIG_DIR·AppData/시스템 임시 폴더에 쓰거나 기존 자료를 자동 이관/삭제하지 않는다. 심볼릭 링크·junction/reparse point를 검증하고 ACL/보호 기능을 변경하지 않는다. 기존 Codex rollout 읽기 예외를 Claude 내부 파일 읽기로 확대하지 않는다.
+
+로그는 제품/source·분류된 오류·소요 시간·건수·최소 식별 정보만 남긴다. 전체 stdout/stderr·본문·제목·cwd·credential·환경변수를 기록하지 않는다. 실응답 fixture는 비식별화한다. 외부 문자열의 ANSI/OSC/제어문자와 길이/폭을 처리한다.
+
+### AP0~AP5 진행 조건
+
+| 단계 | 작업 | 완료/중단 기준 |
+|---|---|---|
+| AP0 관측 가능성 | 현재 HEAD/작업 트리·기존 테스트/fmt/Clippy/빌드 기준선, Claude 설치 경로·버전·소스·지원 명령, JSON/ID/시각/coverage·부작용 조사 | 관측 가능/부분/불가를 증거로 구분한다. 무시작 원칙을 만족하는 경로가 없거나 확인하지 못하면 조사 결과만 기록하고 AP1~AP5로 진행하지 않는다. |
+| AP1 Codex 경계 | SessionKey/Snapshot/Observation/Capability와 얇은 CodexAdapter, 상태·선택·트리·대화·활동 라우팅 경계 정리 | Codex-only 기존 JSON/선택/키/대화/Context/질문 답변 반영이 회귀 통과. Claude UI와 파일 이전을 섞지 않는다. |
+| AP2 Claude bridge | AP0에서 검증한 명령, 제한된 runner·DTO·Unknown/오류 처리, 진단 출력 | deadline/출력/reader·자식 수거/미지원/부분 실패를 모의 검증하고 실측한 필드만 지원한다. 서비스/세션을 만들거나 종료하지 않는다. |
+| AP3 선택/TUI | v1/v2·잠금·백업/이전/rollback, 제품 필터, 독립 worker, 세대·오류·미지원 안내 | Codex 2개·Claude 2개 중 임의 2개의 순서/별칭/선택을 재실행 복원. 동일 원본 ID가 충돌하지 않는다. |
+| AP4 실환경 | Claude 지연/오류 중 Codex·입력 유지, 프로세스/reader/메모리 누수, 종료 영향·파일 부작용·KST·저장 실패·화면 시험 | 관측 증거와 미검증을 구분한다. 실사용 세션/서비스를 종료해 시험 조건을 만들지 않는다. |
+| AP5 문서/종료 | README·CURRENT_IMPLEMENTATION·REQUIREMENTS·프로토콜·테스트 문서에 지원 계약/범위·제약·rollback 반영 | 기본 모의 시험과 opt-in 실환경 결과를 구분하고 모든 완료 조건 충족 시 종료한다. |
+
+AP0 결과는 새 독립 명세를 만들지 않고 CURRENT_IMPLEMENTATION.md의 관측 기록과 해당 프로토콜/테스트 절에 갱신한다. 명령·버전·기대/실제·부작용·미검증을 남기되 원본 민감 출력은 저장하지 않는다. Supervisor 없음/중간 종료 등은 fixture 또는 별도로 허용된 격리 환경에서 확인한다. 실제 기존 작업에 장애를 만들지 않는다.
+
+완료 조건은 기존 Codex 기능·선택 보존, 실측한 Claude 목록/상태, 두 제품의 명시적 선택 복원, 작업/생존/관측/지원 수준 구분, 제품별 장애 격리, 자동 시작·재개·전송·승인·직접 제품 쓰기 없음이다. 전체 과거 이력·원격 호스트·미제공 사용량·비공식 Supervisor 직접 접속은 이번 완료 조건이 아니다. 사용자가 요청하지 않은 commit/push/release를 하지 않는다.

@@ -126,3 +126,52 @@ cargo build --release --locked
 - 기본은 `[██████░] 82%`, Enter 상세는 `82% left (149K used / 760K)`와 입력/출력/합계 및 출처/시각이다. 상세에 막대 문자가 중복되지 않으며 부족한 수치를 0으로 만들지 않는다.
 - 한·영/118·100·80·60·50·32 폭에서 요약 한 줄과 갱신 열을 보존한다. 선택 화면 체크는 청록, 모니터 체크는 회색이며 포커스 행의 배경에서도 구분한다. 상태 색상은 그대로 유지한다.
 - 모니터의 목록 제목과 기본 하단 안내에 대상 고정/Space·f 비활성/Tab 변경을 명시한다. Space/f/ㄹ을 눌러도 대상/필터/행은 유지하며 노란 안내를 표시한다. Tab으로 선택 화면에 돌아가면 Space/f가 다시 동작해야 한다.
+
+## Claude Adapter 회귀 계획 — 미구현 (2026-11-13)
+
+아래는 [통합 구현 계획](IMPLEMENTATION_PLAN.md#claude-code-관측-adapter-확장--검토-통합-2026-11-13)의 미래 검증 기준이다. 이번 문서 리뷰에서 구현·자동 테스트·Claude 실환경 검증을 수행했다는 뜻이 아니다. 현재 Codex의 시험 이력은 CURRENT_IMPLEMENTATION.md가 기준이다.
+
+기본 시험은 합성 JSON과 테스트용 helper/서버만 사용하고 실제 제품 서비스·자격증명·저장 폴더에 접근하지 않는다. 실응답 fixture는 ID·경로·제목을 비식별화하고 원본 stdout/stderr를 로그에 보관하지 않는다. 테스트 산출물은 기존 target/ 아래에 두며 시험 중 생성한 뷰어 파일은 격리된 EXE 하위 data/logs에 둔다.
+
+| ID | 조건 | 기대 결과 |
+|---|---|---|
+| C01 | Claude 미설치, 기본 실행 | 기존 Codex 정상, Claude 설치·probe·실행 시도 없음 |
+| C02 | 명시적 활성화, 실행 파일 없음 | NotInstalled 표시, Codex 유지 |
+| C03 | agents가 세션 JSON 대신 다른 출력 | Unsupported/InvalidResponse, 세션 목록으로 오인하지 않음 |
+| C04 | 검증된 JSON `[]` | 정상 빈 결과, 저장 선택 유지 |
+| C05 | exit 0 + 빈/손상 stdout | 조회 오류, 빈 배열과 구분 |
+| C06 | 한 행 필수 필드 손상 | 명시적 partial 또는 전체 실패, 누락을 완전 snapshot으로 처리하지 않음 |
+| C07 | 새 상태·추가 필드 | 상태는 Unknown, 추가 필드는 수용 |
+| C08 | blocked·waitingFor | 사용자 개입과 가능한 사유 표시, 자동 승인 없음 |
+| C09 | done이고 프로세스 정보 없음 | Ready와 생존 Unknown 분리 |
+| C10 | stable ID 없는 interactive | 임시 행, 영속 선택 금지 |
+| C11 | job 선택 후 UUID가 함께 관측됨 | 검증된 alias로 순서/별칭/선택 유지, 이중 행·선택 없음 |
+| C12 | 두 제품/소스의 같은 문자열 ID | 상태·선택·대화·활동·usage·트리·포커스 분리 |
+| C13 | Claude ms / Codex seconds | UTC/KST·자정·월말·윤년 처리 |
+| C14 | 시작시각 누락/미래/범위 오류 | now 대입 금지, 미확인 수·날짜 의미 표시 |
+| C15 | 지연·무한 stdout·stderr 폭주 | 실행·양쪽 pipe·정리 제한, helper 수거, UI/Codex 유지 |
+| C16 | Claude 선택 N개 | poll 주기당 목록 명령 1회 |
+| C17 | 실패·partial·행 누락 | 마지막 상태+관측 오류/미관측 표시, 종료/Inactive 추정 금지 |
+| C18 | 이전 세대·다른 화면의 늦은 결과 | 복합 키/source/세대로 배제 |
+| C19 | v1 → v2와 롤백 | 확인 후 원본 바이트 백업, 순서·별칭·필터·선택 보존, 원자 교체, 앱 종료 후 복원 |
+| C20 | 손상 JSON·권한·디스크·외부 writer | 원본 보존, 미저장 알림, 다른 경로 fallback 없음 |
+| C21 | 제품/날짜 필터·트리 접기·소스 장애 | 명시적 선택 불변, monitor의 다른 제품 선택을 숨기지 않음 |
+| C22 | Claude 대화/Context/트리 미지원 | Unsupported/—와 사유, Codex로 fallback 금지 |
+| C23 | ANSI/OSC·긴 한글/UTF-8·cwd | 제어문자 차단, 길이/폭 제한, 좁은 창·한/영 검증 |
+| C24 | Supervisor 없음·조회 도중 종료 | 허용된 격리 환경에서 무시작 계약 확인, 미확인/위반 경로 차단 |
+| C25 | 앱 종료·취소·poll 반복 | observer만 정리, 기존 서비스/작업 유지, helper·reader·핸들·메모리 누적 없음 |
+| C26 | 서명/실행 차단 | 오류 보고, 보호 기능·실행 정책·ACL 변경 없음 |
+| C27 | 기존 Codex 전체 회귀 | allowlist/필드 검증, CLI JSON, 모델/Effort, 한·영 키, 이력/사용량, 선택/저장/트리 유지 |
+| C28 | 같은 진행 턴의 질문 → 답변 → 새 질문 | Working 유지 중 질문 대기 표시·답변 후 제거·새 질문만 표시, 승인 대기 독립 |
+| C29 | 두 새 writer가 같은 fingerprint로 저장 시도 | 배타 잠금 안에서 검사/교체 직렬화, 한 writer 성공 뒤 다른 writer는 외부 변경 오류. 백업 덮어쓰기 없음 |
+| C30 | helper 종료 후 다른 테스트 프로세스가 pipe 핸들 보유 | reader 취소·회수를 포함해 정리 제한 준수, 무제한 join/detach 누적·제품 PID 종료 없음 |
+| C31 | AP0에서 안전한 경로를 확보하지 못함 | 지원 불가/미확인 기록만 갱신, AP1 이후 리팩터링·v2 이전·자동 활성화 없음 |
+| C32 | socket/CLAUDE_CONFIG_DIR 등 소스 변경 | 저장 키를 다른 소스에 조용히 연결하지 않음, 명시적 바인딩·v1 매핑 확인 |
+
+C28은 기존 activity/tests.rs의 페이지/중복/구형 답변 ID, 일부 질문 답변, 일반 문장·assistant 오인 방지, 잘못된 envelope/ID 한도, 완료·턴 교체·조회 오류/지연 조건을 포함한다. 모델 축약명·Effort 색상과 q/ㅂ·Esc·Ctrl+C 닫기/종료 계약도 C27에서 보존한다. metadata가 Active라는 이유만으로 모든 질문을 대기로 세거나, 대기 플래그가 없다는 이유로 현재 비동기 질문을 숨기지 않는다.
+
+C29는 두 writer를 검사/교체 경합 지점에 동기화해 시험한다. 잠금에 참여하지 않는 구버전과의 동시 실행은 보호 범위가 아니며, fingerprint만으로 그 경합까지 해결했다고 보고하지 않는다. 백업 실패·잠금 실패·교체 실패·외부 수정 시 원본 바이트 보존도 확인한다.
+
+구현 단계의 기본 명령은 `cargo fmt --check`, `cargo test --locked`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked`다. 기존 info/list의 실제 데몬 조회는 별도 수신 시험으로 보고한다. Claude live는 AP0에서 안전한 진단 경로와 opt-in 조건을 정한 뒤에만 수행한다. 기존 세션/서비스를 종료·재시작하거나 무단으로 새 턴/세션을 만들지 않는다.
+
+보고는 **문서/스키마 대조 · 합성 fixture/모의 runner · 실제 JSON 수신 · 파일/프로세스 부작용 · 실제 TUI/종료 영향**으로 나눈다. 설치 버전·명령·기대/실제·지원 coverage와 미검증을 명시하며 이전 테스트 통과 숫자를 재실행 결과로 쓰지 않는다.
