@@ -93,6 +93,7 @@ fn role_badges_and_updated_column_fit_grouped_and_flat_rows() {
                         let title = tree_title(row, Some(t), &t.title(), &HashSet::new(), lang);
                         session_row(
                             SessionDisplay {
+                                model_badge: None,
                                 detail_scroll: None,
                                 height_limit: usize::MAX,
                                 activity: None,
@@ -423,6 +424,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
     let row = |id, title, expanded| {
         session_row(
             SessionDisplay {
+                model_badge: None,
                 detail_scroll: None,
                 height_limit: usize::MAX,
                 activity: None,
@@ -758,6 +760,7 @@ fn received_context_displays_capacity_and_last_request_separately() {
                 .draw(|frame| {
                     let row = session_row(
                         SessionDisplay {
+                            model_badge: None,
                             detail_scroll: None,
                             height_limit: usize::MAX,
                             activity: None,
@@ -939,6 +942,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
             let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 2)).unwrap();
             let row = session_row(
                 SessionDisplay {
+                    model_badge: None,
                     detail_scroll: None,
                     height_limit: usize::MAX,
                     activity: None,
@@ -1039,6 +1043,7 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
             let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 3)).unwrap();
             let row = session_row(
                 SessionDisplay {
+                    model_badge: None,
                     detail_scroll: None,
                     height_limit: usize::MAX,
                     activity: None,
@@ -1218,6 +1223,7 @@ fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
                 };
                 let row = session_row(
                     SessionDisplay {
+                        model_badge: None,
                         detail_scroll: None,
                         height_limit: usize::MAX,
                         activity: None,
@@ -1329,6 +1335,7 @@ fn missing_parent_title_is_subdued_without_hiding_status_or_selection() {
         let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(100, 1)).unwrap();
         let row = session_row(
             SessionDisplay {
+                model_badge: None,
                 detail_scroll: None,
                 height_limit: usize::MAX,
                 activity: None,
@@ -1396,6 +1403,7 @@ fn activity_rows_keep_summary_columns_and_expand_all_details() {
                     Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
                 let row = session_row(
                     SessionDisplay {
+                        model_badge: None,
                         detail_scroll: None,
                         height_limit: usize::MAX,
                         id: "test-id",
@@ -1451,6 +1459,7 @@ fn oversized_details_scroll_in_small_table_without_hiding_summary() {
         scroll.set(offset);
         let row = session_row(
             SessionDisplay {
+                model_badge: None,
                 id: "t",
                 title: "Visible",
                 dimmed: false,
@@ -1489,4 +1498,62 @@ fn oversized_details_scroll_in_small_table_without_hiding_summary() {
         }
         assert!(scroll.get() < 1000);
     }
+}
+
+#[test]
+fn model_family_badge_uses_aligned_names_and_effort_colors() {
+    for (model, effort, name, color) in [
+        ("gpt-6.1-sol", "medium", "Sol", Color::Green),
+        ("gpt-6-astra", "ultra", "Astra", Color::LightMagenta),
+    ] {
+        let thread:Thread=serde_json::from_value(json!({"id":"t","createdAt":0,"status":{"type":"idle"},"model":model,"reasoningEffort":effort})).unwrap();
+        let badge = model_badge(Some(&thread), true);
+        assert_eq!(badge.width(), 8);
+        assert!(badge.to_string().starts_with(name));
+        assert_eq!(badge.spans[1].style.fg, Some(color));
+        for width in [60usize, 80, 120] {
+            let mut terminal =
+                Terminal::new(ratatui::backend::TestBackend::new(width as u16, 1)).unwrap();
+            let row = session_row(
+                SessionDisplay {
+                    id: "t",
+                    title: "Title",
+                    model_badge: Some(badge.clone()),
+                    activity: None,
+                    detail_scroll: None,
+                    height_limit: 1,
+                    dimmed: false,
+                    status: "Ready",
+                    checked: "16:57:17",
+                    detail: "",
+                    settings: None,
+                    selected: false,
+                    focused: true,
+                    editable: true,
+                    expanded: false,
+                    token_usage: None,
+                },
+                width,
+                Language::Kor,
+                Style::default(),
+            );
+            terminal
+                .draw(|f| f.render_widget(Table::new([row], [Constraint::Min(0)]), f.area()))
+                .unwrap();
+            let cells = &terminal.backend().buffer().content;
+            let text: String = cells.iter().map(|c| c.symbol()).collect();
+            assert!(text.contains("Title"));
+            assert!(text.contains("16:57:17"));
+            if width >= 80 {
+                assert!(text.contains(name));
+                assert_eq!(cells.iter().find(|c| c.symbol() == "●").unwrap().fg, color);
+            }
+        }
+
+        let detail = session_settings(Some(&thread), true, Language::Kor).to_string();
+        assert!(detail.contains(model));
+        assert!(detail.contains(effort));
+    }
+    assert_eq!(model_badge(None, false).spans[1].content, "?");
+    assert_eq!(model_badge(None, true).spans[1].content, "—");
 }

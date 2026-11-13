@@ -317,3 +317,18 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 - 최종 PTY: target/activity-ui-qa 격리 실행 파일에서 평면 시작→Enter 상세→PgDn/PgUp→상세 닫기→g 그룹→Space 한 개 선택→Tab 모니터→Enter/g→q 정상 종료를 확인했다. 16:48:00~16:48:47 KST 로그에서 요청 119건, 실패 0건, app_exit.ok=true. 조회 메서드는 initialize, thread/loaded/list, thread/read, thread/turns/list, thread/items/list, thread/queue/list, account/rateLimits/read뿐이다. 격리 data JSON에는 직접 선택한 한 개만 저장됐다.
 - 미검증/제한: 질문·승인 동시 발생, 비어 있지 않은 서버 큐, 안전/인증/목표/재시도 등 이벤트의 실제 수신·해결은 모의 시험과 구분한다. 현재 읽기 연결에 모든 이벤트가 오는 것은 아니며 CLI 로컬 선택창·로컬 큐·질문의 실제 처리 여부는 알 수 없다. 전체 Codex 파일 쓰기 감사·장시간 부하·Windows Terminal 테마별 색상 육안 검증은 하지 않았다. 부분 조회와 기록 지연으로 놓칠 수 있는 정보가 있다.
 - 실행: .\target\release\codex-session-probe.exe. 이번 작업의 커밋·푸시는 수행하지 않았다.
+
+
+## 2026-11-13 제목 옆 모델/effort 요약
+
+- 선택·모니터 목록의 대상 세션 제목 오른쪽에 [6.1-sol / high] 형식의 세션 설정을 추가했다. gpt- 접두어만 생략하며 기존 상세 Model/Effort의 전체 값·색·저장 설정 안내를 유지한다. 최소 제목 공간을 남길 수 없는 좁은 화면에서는 요약 설정을 생략한다.
+- title_with_settings는 제목, 선택적 Thread, 조회 유효 여부, 제목 열 폭을 받아 같은 폭의 문자열을 반환한다. 누락 필드는 —, 조회 실패/지연은 ?로 표시한다. 표시만 변경하며 Thread/별칭/선택 파일은 수정하지 않는다. RPC 요청·응답 필드·예외 처리·조회 부작용에는 변화가 없다.
+- 검증 기준: 60/80/120열의 열 폭과 제목 보존, 80/120열 모델/effort 요약, 누락·조회 불가 표기, 상세 전체값 유지. 실제 Windows Terminal 육안 확인은 이번 변경에서 수행하지 않았다.
+- 검증 결과: cargo test --locked 76개 통과/실데몬 전용 3개 ignored. fmt 검사, Clippy 경고 없음, git diff --check 및 cargo build --release --locked 성공.
+
+
+### 제목 옆 모델 표시 간소화 후속 수정
+
+- 괄호와 model / effort 문자열 대신 고정 8칸 Model 영역에 Sol/Astra/Terra/Luna 계열 이름과 effort 색점 한 개를 표시한다. Model 헤더도 같은 위치에 맞춘다. 알 수 없는 모델은 gpt- 접두어만 생략해 제한 폭으로 표시하며 전체 값은 상세에서 유지한다.
+- 색은 기존 상세 effort 팔레트와 동일하다(low White, medium Green, high Yellow, xhigh RGB 255/165/0, max RGB 255/95/0, ultra LightMagenta). 원본 설정·상세 내용·API/저장은 변경하지 않는다. 누락은 —, 실패/지연은 ?이다. 제목 최소 폭을 남길 수 없는 좁은 창에서는 숨긴다.
+- 검증: 모델 계열 정렬, effort 색점, 누락/오류 표시, 상세 전체 값 유지와 60/80/120열 렌더링의 제목·갱신 열 보존을 확인한다. 실제 터미널 색감의 육안 검증은 별도다.

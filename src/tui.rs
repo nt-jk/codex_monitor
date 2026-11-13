@@ -286,6 +286,7 @@ struct ScreenGuard;
 struct SessionDisplay<'a> {
     id: &'a str,
     title: &'a str,
+    model_badge: Option<Line<'static>>,
     activity: Option<&'a crate::activity::View>,
     detail_scroll: Option<&'a std::cell::Cell<usize>>,
     height_limit: usize,
@@ -354,6 +355,40 @@ fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) ->
     Line::from(spans)
 }
 
+/// 목록에는 모델 계열 이름과 effort 색점만 표시합니다. 상세는 전체 값을 유지합니다.
+fn model_badge(thread: Option<&Thread>, available: bool) -> Line<'static> {
+    let model = if available {
+        thread.and_then(|t| t.model.as_deref()).unwrap_or("—")
+    } else {
+        "?"
+    };
+    let name = match model {
+        "gpt-6-sol" | "gpt-6.1-sol" => "Sol",
+        "gpt-6-astra" => "Astra",
+        "gpt-6.1-terra" => "Terra",
+        "gpt-6-luna" => "Luna",
+        _ => model.strip_prefix("gpt-").unwrap_or(model),
+    };
+    let (mark, color) = if !available {
+        ("?", Color::Gray)
+    } else {
+        match thread.and_then(|t| t.reasoning_effort.as_deref()) {
+            Some("low") => ("●", Color::White),
+            Some("medium") => ("●", Color::Green),
+            Some("high") => ("●", Color::Yellow),
+            Some("xhigh") => ("●", Color::Rgb(255, 165, 0)),
+            Some("max") => ("●", Color::Rgb(255, 95, 0)),
+            Some("ultra") => ("●", Color::LightMagenta),
+            _ => ("—", Color::Gray),
+        }
+    };
+    Line::from(vec![
+        Span::styled(fit(&clean(name), 6), Style::default().fg(Color::Gray)),
+        Span::styled(mark.to_owned(), Style::default().fg(color)),
+        Span::raw(" "),
+    ])
+}
+
 /// 한 세션의 요약과 선택적 상세를 하나의 Table 행으로 만듭니다.
 /// 상세가 여러 줄이어도 방향키 선택은 세션 단위이며 회색 포커스 배경은 요약 줄에만 적용합니다.
 fn session_row(
@@ -379,6 +414,15 @@ fn session_row(
         } else {
             Color::DarkGray
         });
+    }
+    let title_width = width.saturating_sub(30 + context_column_width(width));
+    if let Some(badge) = session.model_badge.filter(|b| title_width >= b.width() + 8) {
+        summary.spans[2].content = format!(
+            " {} ",
+            fit(&clean(session.title), title_width - badge.width())
+        )
+        .into();
+        summary.spans.splice(3..3, badge.spans);
     }
     // 요약 끝의 빈 칸까지 채워 포커스 배경이 요약 줄 전체 폭을 덮도록 합니다.
     summary
@@ -1190,6 +1234,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     SessionDisplay {
                         id,
                         title: &title,
+                        model_badge: Some(model_badge(thread, error.is_none() && !stale)),
                         activity: Some(&extra),
                         detail_scroll: (expanded.as_deref() == Some(id)).then_some(&detail_scroll),
                         height_limit: areas[1].height.saturating_sub(3) as usize,
@@ -1231,7 +1276,10 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                                 },
                             ),
                             lang.text(Text::Status),
-                            lang.text(Text::Title),
+                            &{
+                                let title_width = row_width.saturating_sub(30 + context_column_width(row_width));
+                                if title_width >= 16 { format!("{}Model   ", fit(lang.text(Text::Title), title_width-8)) } else {lang.text(Text::Title).into()}
+                            },
                             Line::raw(fit("Context", context_column_width(row_width))),
                             (lang.text(Text::Checked), " "),
                             row_width,
