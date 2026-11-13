@@ -1,7 +1,7 @@
 //! TUI 조회 worker와 화면 조합 함수를 모의 서버/TestBackend로 검증합니다.
 //! 대부분은 격리된 시험 소켓만 사용하며 실제 데몬 검증은 ignored 함수 한 개로 분리합니다.
 
-//! Default tests use private UDS endpoints; only the ignored live check uses the Codex socket.
+//! TestBackend는 메모리의 문자/색상 셀을 검사하므로 실제 키 입력이나 터미널 테마의 육안 시험과 다릅니다.
 use super::*;
 use serde_json::Value;
 use std::{io, thread};
@@ -16,7 +16,7 @@ const WAIT: Duration = Duration::from_secs(12);
 type MockSocket = WebSocket<UnixStream>;
 
 struct Harness {
-    // Keep the socket's private directory alive until the worker is stopped.
+    // TempDir가 여기 남아 있어야 worker 종료 전 시험 소켓의 폴더가 자동 삭제되지 않습니다.
     _dir: tempfile::TempDir,
     path: PathBuf,
     commands: mpsc::Sender<Query>,
@@ -292,7 +292,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
         })
         .unwrap();
     let buffer = terminal.backend().buffer();
-    // A session remains one selectable row despite its variable display height.
+    // 상세가 여러 화면 줄을 차지해도 선택 인덱스는 계속 세션 한 개를 가리켜야 합니다.
     let highlighted_y = buffer
         .content
         .iter()
@@ -321,7 +321,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
                 },
                 "Only the focused summary line should be highlighted ({x}, {y})"
             );
-            // Wide glyph placeholders are reset by ratatui and are not drawn.
+            // 한글의 두 번째 칸은 ratatui의 빈 보조 셀이므로 실제 글자의 표시 폭만큼 건너뜁니다.
             x += Span::raw(line[x].symbol()).width().max(1);
         }
     }
@@ -334,7 +334,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
             while column < line.len() {
                 let symbol = line[column].symbol();
                 text.push_str(symbol);
-                // Wide glyphs occupy a second placeholder buffer cell.
+                // 두 칸짜리 글자의 보조 셀을 문자열에 다시 넣지 않도록 표시 폭만큼 이동합니다.
                 column += Span::raw(symbol).width().max(1);
             }
             text
@@ -684,8 +684,7 @@ fn quota_wrapping_preserves_long_bucket_labels_and_reset_times() {
     }
 }
 
-// Opt-in live check. Unlike the mocks above, this connects to the existing
-// daemon and reads only metadata plus its validated session-file paths.
+// 이 파일의 유일한 실데몬 시험입니다. --ignored로 명시적으로 선택해야 실행됩니다.
 #[test]
 #[ignore = "Manual read-only verification against an existing local daemon"]
 /// 명시적으로 ignored 테스트를 선택했을 때만 기존 데몬과 실제 기록의 컨텍스트를 읽습니다.
@@ -894,7 +893,7 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
                 if editable { Color::Cyan } else { Color::Gray }
             );
             assert_eq!(cells[1].bg, Color::DarkGray);
-            // The session's status stays colored; only the selection control is disabled.
+            // 대상 변경만 잠겼으므로 체크는 회색이어도 세션 상태 자체의 색상은 유지되어야 합니다.
             assert_eq!(cells[5].fg, Color::Green);
         }
         assert!(lang.text(Text::SelectionLocked).contains("Space"));
@@ -957,7 +956,8 @@ fn heading_separates_title_and_keeps_mode_colors_and_tab_hint_when_wrapped() {
     }
 }
 
-/// 긴 한글 대화의 막대·끝 위치·창 크기 변경과 짧은 내용의 스크롤 제한을 검증합니다.
+/// 두 창 폭에서 긴 한글 대화의 막대·끝 위치와 짧은 내용으로 바뀐 뒤의 스크롤 제한을 검증합니다.
+/// 실제 resize 이벤트나 API의 여러 이력 페이지를 이동하는 시험은 아닙니다.
 #[test]
 fn conversation_scrollbar_tracks_wrapped_content_and_clamps_end() {
     for width in [32, 80] {
@@ -977,6 +977,7 @@ fn conversation_scrollbar_tracks_wrapped_content_and_clamps_end() {
             .iter()
             .position(|c| c.symbol() == "█")
             .unwrap();
+        // 일부러 지나치게 큰 위치를 전달해 렌더러가 이 본문의 마지막 화면으로 제한하는지 확인합니다.
         scroll = u16::MAX;
         terminal
             .draw(|f| render_conversation(f, &body, "Conversation", &mut scroll))
@@ -1008,6 +1009,7 @@ fn conversation_scrollbar_tracks_wrapped_content_and_clamps_end() {
 }
 
 /// 설정을 상세 다음 줄에 표시하고 좁은 창에서도 Effort 값에만 지정 색상이 남는지 검증합니다.
+/// 모든 색상은 모의 메타데이터로 검사하며 실제 서버가 해당 모델/단계를 지원한다는 뜻은 아닙니다.
 #[test]
 fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
     for lang in [Language::Kor, Language::Eng] {
@@ -1063,6 +1065,7 @@ fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
                         let mut text = String::new();
                         let mut x = 0;
                         while x < cells.len() {
+                            // 한글의 보조 셀을 건너뛰어 실제로 보이는 문자열 순서로 복원합니다.
                             text.push_str(cells[x].symbol());
                             x += Span::raw(cells[x].symbol()).width().max(1);
                         }
@@ -1096,6 +1099,7 @@ fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
                     .filter(|cell| cell.fg == color)
                     .map(|cell| cell.symbol())
                     .collect();
+                // 색이 있는 셀을 합친 값이 정확히 effort이면 Model/설명 문구로 색이 번지지 않은 것입니다.
                 assert_eq!(
                     colored, effort,
                     "{lang:?} width={width}: only the effort value is colored"

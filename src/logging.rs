@@ -139,6 +139,7 @@ pub fn init() {
         json!({"version":env!("CARGO_PKG_VERSION"), "os":std::env::consts::OS, "pid":std::process::id()}),
     );
     let previous = std::panic::take_hook();
+    // move는 기존 훅의 소유권을 새 클로저로 넘겨 init 함수가 끝난 뒤에도 호출할 수 있게 합니다.
     std::panic::set_hook(Box::new(move |info| {
         // Panic payloads can include server responses or conversation content.
         event(
@@ -176,6 +177,7 @@ pub fn error() -> Option<String> {
 /// 오류 객체의 종류·코드 등 진단 정보만 JSON으로 추립니다.
 /// 서버 오류 문구에는 대화가 섞일 수 있어 Display 원문은 로그용 결과에서 제외합니다.
 pub fn failure(error: &anyhow::Error) -> Value {
+    // anyhow가 감싼 구체적인 오류 타입을 빌려 확인하며, 분류할 수 없으면 일반 범주만 남깁니다.
     if let Some(error) = error.downcast_ref::<io::Error>() {
         json!({"kind":"io", "io_kind":format!("{:?}",error.kind()), "os_code":error.raw_os_error()})
     } else if let Some(error) = error.downcast_ref::<serde_json::Error>() {

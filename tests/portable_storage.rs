@@ -64,6 +64,7 @@ fn executable_relative_storage_ignores_appdata_and_working_directory() {
         "bin/check"
     });
     fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+    // Command의 env는 자식에게만 적용되어 병렬 테스트나 사용자 프로세스의 환경을 바꾸지 않습니다.
     let output = Command::new(exe)
         .args(["--exact", "portable_child", "--nocapture"])
         .current_dir(root.path().join("cwd"))

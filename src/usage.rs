@@ -44,11 +44,13 @@ impl AccountRateLimits {
     /// 기본/개별 버킷의 모든 창을 순회해 음수 사용률을 거부합니다.
     /// 선택 필드 누락은 그대로 유지하며 값이 없다는 이유로 0 사용량을 만들지 않습니다.
     pub fn validate(&self) -> Result<()> {
+        // once는 기본 응답 하나를, chain은 뒤의 버킷 응답들을 이어서 순회하게 합니다.
         for snapshot in std::iter::once(&self.rate_limits).chain(
             self.rate_limits_by_limit_id
                 .iter()
                 .flat_map(|buckets| buckets.values()),
         ) {
+            // Option::iter()는 Some이면 한 항목, None이면 빈 반복자가 되어 누락된 창을 건너뜁니다.
             for window in snapshot.primary.iter().chain(&snapshot.secondary) {
                 ensure!(
                     window.used_percent >= 0,
@@ -63,6 +65,7 @@ impl AccountRateLimits {
     // from its position, and prefer the authoritative multi-bucket response.
     /// primary/secondary의 위치 대신 10080분이라는 기간으로 주간 창을 고릅니다.
     /// 버킷별 응답이 있으면 그것을 우선하며, 반환값은 원본의 이름·한도를 빌린 참조입니다.
+    /// 빈 버킷 맵이 명시적으로 제공된 경우도 기본 응답으로 대체하지 않습니다.
     pub fn weekly_windows(&self) -> Vec<(&str, &RateLimitWindow)> {
         let buckets: Vec<_> = match &self.rate_limits_by_limit_id {
             Some(buckets) => buckets
@@ -117,6 +120,7 @@ impl ThreadTokenUsage {
     /// 필수 값이 없거나 한도가 0이면 None을 반환해 미제공과 0%를 구분합니다.
     pub fn context_remaining_percent(&self) -> Option<u8> {
         const BASELINE: u64 = 12_000;
+        // 이 함수의 ?는 Result가 아닌 Option에 적용되어 값이 없으면 즉시 None을 반환합니다.
         let window = self.model_context_window.filter(|window| *window > 0)?;
         let total = self.last.total_tokens?;
         if window <= BASELINE {

@@ -89,8 +89,12 @@ pub enum Status {
 pub struct Thread {
     // Thread는 대화/작업 ID로 식별하며 운영체제 스레드나 PID를 담는 구조체가 아닙니다.
     pub id: String,
+    // 서버가 알려 준 세션 설정입니다. 개별 요청에서 실제 실행한 모델을 추적하는 값은 아닙니다.
+    // Option과 default는 누락/null을 None으로 받으며 skip_serializing은 기존 CLI JSON 출력을 유지합니다.
     #[serde(default, skip_serializing)]
     pub model: Option<String>,
+    // rename_all에 따라 JSON의 reasoningEffort와 연결됩니다. 새 단계도 수용하도록 문자열로 보관합니다.
+    // 이 필드를 읽거나 화면에서 색을 고르는 일은 Codex의 설정을 변경하지 않습니다.
     #[serde(default, skip_serializing)]
     pub reasoning_effort: Option<String>,
     pub created_at: i64,
@@ -114,6 +118,7 @@ pub struct Thread {
 impl Thread {
     /// 이름이 있으면 이름을, 비어 있으면 preview를 제목으로 빌려 반환합니다.
     pub fn title(&self) -> &str {
+        // as_deref는 Option<String>을 복제 없이 Option<&str>로 빌립니다. None과 빈 이름은 preview로 대체합니다.
         self.name
             .as_deref()
             .filter(|s| !s.is_empty())

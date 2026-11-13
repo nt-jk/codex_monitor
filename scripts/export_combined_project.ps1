@@ -19,7 +19,7 @@ $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ([Guid]::NewGuid().ToStri
 $stage = Join-Path $tempDir 'CodexSessionMonitor-Project'
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
 try {
-  # Explicit allowlist so secrets, local Codex DB, build outputs and .git never enter the archive.
+  # 복사할 최상위 항목을 제한합니다. 비밀정보를 탐지하는 검사는 아니므로 포함 폴더의 내용도 확인해야 합니다.
   foreach ($file in @('Cargo.toml','Cargo.lock','README.md','AGENTS.md','HANDOFF_README.md','START_HERE.md')) {
     $path = Join-Path $repo $file
     if (Test-Path -LiteralPath $path -PathType Leaf) {

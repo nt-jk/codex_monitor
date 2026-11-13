@@ -152,6 +152,7 @@ fn localize_help(command: clap::Command, lang: Language) -> clap::Command {
         .map(|arg| arg.get_id().clone())
         .collect();
     let mut command = command;
+    // 위에서 ID를 복사해 모았으므로 명령을 읽는 빌림은 끝났습니다. 이제 명령을 수정할 수 있습니다.
     for id in ids {
         command = command.mut_arg(id, |arg| arg.help_heading("옵션"));
     }
@@ -176,6 +177,7 @@ fn main() -> Result<()> {
     let argv: Vec<_> = std::env::args_os().collect();
     let language = language_hint(&argv);
     let matches = localized_command(language).get_matches_from(argv);
+    // --help/--version은 위 파서에서 종료하므로 아래 로그 생성이나 데몬 연결을 실행하지 않습니다.
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     let lang = args.lang;
     logging::init();
@@ -266,6 +268,7 @@ fn run(args: Args) -> Result<()> {
                 }
             }
             if !errors.is_empty() {
+                // 성공한 행을 출력했더라도 일부 ID 조회가 실패했다면 전체 성공으로 종료하지 않습니다.
                 bail!("{}:\n{}", lang.text(Text::Partial), errors.join("\n"));
             }
             Ok(())

@@ -63,7 +63,8 @@ struct LastUsage {
     total_tokens: Option<u64>,
 }
 
-/// ID·로컬 절대 경로·sessions 경계·파일명·session_meta ID를 검사한 뒤 파일을 읽기 전용으로 엽니다.
+/// ID·로컬 절대 경로·sessions 경계·파일명을 검사한 뒤 파일을 읽기 전용으로 엽니다.
+/// 이어서 같은 열린 파일의 session_meta 헤더 ID를 확인해 다른 세션의 기록을 거부합니다.
 /// 완결된 꼬리 줄을 역순으로 검사해 최근 token_count의 last_token_usage와 기록 시각을 반환합니다.
 /// 경로/파일/헤더 오류는 Err, 유효한 통계가 없으면 Ok(None)이며 원본 파일에는 쓰지 않습니다.
 fn read_context(id: &str, path: &Path, home: &Path) -> Result<Option<TokenUsageObservation>> {
@@ -115,6 +116,7 @@ fn read_context(id: &str, path: &Path, home: &Path) -> Result<Option<TokenUsageO
     );
     // 같은 열린 파일에서 헤더 ID를 확인해 이름만 같은 다른 세션 파일을 거부합니다.
     let mut header = Vec::new();
+    // &mut file을 잠깐 빌려 take로 읽을 양만 제한하며, 파일 소유권은 아래 꼬리 조회까지 유지합니다.
     BufReader::new((&mut file).take(MAX_HEADER)).read_until(b'\n', &mut header)?;
     ensure!(
         header.last() == Some(&b'\n'),
@@ -141,8 +143,8 @@ fn read_context(id: &str, path: &Path, home: &Path) -> Result<Option<TokenUsageO
         &tail
     };
     let end = tail.iter().rposition(|byte| *byte == b'\n').unwrap_or(0);
-    // Ignore the writer's unfinished last line. Unknown/message records are
-    // ignored by typed deserialization; never return or log conversation text.
+    // 쓰는 도중인 마지막 미완성 줄을 제외합니다. 타입에 맞지 않는 줄도 건너뛰며
+    // 본문 문자열을 결과나 로그에 넘기지 않습니다. 꼬리에 통계가 없으면 None입니다.
     for line in tail[..end].split(|byte| *byte == b'\n').rev() {
         let Ok(record) = serde_json::from_slice::<Record>(line) else {
             continue;

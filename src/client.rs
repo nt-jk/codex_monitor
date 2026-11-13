@@ -145,6 +145,7 @@ impl<S: Read + Write> Client<S> {
     /// 허용된 조회 메서드와 안전한 인수를 검사한 후 JSON-RPC 요청을 전송합니다.
     /// 같은 id의 result를 반환하고 error·잘못된 JSON·연결 종료·시간 초과는 오류로 전달합니다.
     /// 대기 중 토큰 알림은 처리하지만, id와 method가 함께 있는 서버 요청에는 응답하지 않습니다.
+    /// 조회도 소켓에는 요청을 씁니다. 여기서 읽기 전용은 Codex 작업을 변경하는 API를 호출하지 않는 뜻입니다.
     fn request_inner(&mut self, method: &str, params: Value) -> Result<Value> {
         ensure!(
             matches!(
@@ -194,7 +195,7 @@ impl<S: Read + Write> Client<S> {
                 Message::Text(text) => {
                     let response: Value =
                         serde_json::from_str(&text).context("Malformed JSON-RPC response")?;
-                    // Never answer approvals, tool calls, or any server-initiated request.
+                    // method와 id가 함께 있으면 서버가 우리에게 응답을 요구한 요청입니다. 승인 등에는 참여하지 않습니다.
                     ensure!(
                         response.get("method").is_none() || response.get("id").is_none(),
                         "Unexpected server request; refusing to participate"
@@ -246,7 +247,8 @@ impl<S: Read + Write> Client<S> {
             Ok(notification)
                 if !notification.thread_id.is_empty() && !notification.turn_id.is_empty() =>
             {
-                // One snapshot per thread, bounded even if unrelated events arrive.
+                // Thread마다 하나만 보관합니다. 한도에 이르면 BTreeMap의 키 순서상 첫 항목을 제거합니다.
+                // 시간순 캐시가 아니므로 가장 오래된 수신값을 고르는 동작으로 해석하면 안 됩니다.
                 if self.token_usage.len() >= 1000
                     && !self.token_usage.contains_key(&notification.thread_id)
                 {
@@ -319,7 +321,10 @@ impl<S: Read + Write> Client<S> {
     pub fn loaded_ids(&mut self) -> Result<Vec<String>> {
         self.pages("thread/loaded/list", json!({"limit":100}))
     }
-    /// 대화 한 페이지를 재개 없이 읽습니다. 본문은 로그에 기록하지 않습니다.
+    /// thread/turns/list에 threadId·cursor·limit:20·sortDirection:desc·itemsView:full을 보내 한 페이지를 읽습니다.
+    /// cursor=None은 JSON null이 되어 최신 페이지를 요청하며, 다음 위치는 응답 nextCursor를 그대로 사용합니다.
+    /// data와 nextCursor를 담은 JSON을 반환하고 메시지 해석은 history::parse에 맡깁니다.
+    /// 연결/API 오류는 Err로 전달합니다. 세션 재개나 턴 시작 요청은 없으며 본문을 로그에 기록하지 않습니다.
     pub(crate) fn conversation(&mut self, id: &str, cursor: Option<&str>) -> Result<Value> {
         self.request("thread/turns/list", json!({"threadId":id,"cursor":cursor,"limit":20,"sortDirection":"desc","itemsView":"full"}))
     }
@@ -365,7 +370,7 @@ impl<S: Read + Write> Client<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// 대화 페이지의 읽기 전용 인수와 cursor 전달, 오류 구분을 모의 서버로 확인합니다.
+    /// 대화 페이지의 고정 조회 인수와 최초 null/후속 문자열 cursor 전달을 모의 서버로 확인합니다.
     #[test]
     fn conversation_page_uses_safe_request() {
         let (mut client, worker) = mock(|mut ws| {

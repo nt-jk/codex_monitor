@@ -15,6 +15,7 @@ pub enum Language {
 impl Language {
     /// 문구 키에 대응하는 한국어/영어 문자열을 반환합니다.
     /// Text enum을 match로 모두 처리하므로 키를 추가하면 빠진 번역을 컴파일 단계에서 찾을 수 있습니다.
+    /// 반환형의 `'static`은 코드 안 문자열이 프로그램 실행 내내 유효하다는 뜻입니다.
     pub fn text(self, key: Text) -> &'static str {
         let (ko, en) = match key {
             Text::About => (

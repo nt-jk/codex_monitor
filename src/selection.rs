@@ -53,6 +53,7 @@ impl Selection {
             "Unsupported selection schema/timezone; file was not changed"
         );
         let mut ids = std::collections::HashSet::new();
+        // HashSet::insert는 처음 보는 ID에만 true를 반환하므로 순회하면서 중복도 찾습니다.
         ensure!(
             state
                 .selected_threads
@@ -88,6 +89,7 @@ impl Selection {
     }
     /// 선택 상태를 JSON으로 저장하고 같은 폴더의 임시 파일을 이용해 원자적으로 교체합니다.
     /// 검증·쓰기·동기화·교체 실패는 오류로 반환하며 AppData/시스템 임시 폴더로 우회하지 않습니다.
+    /// 여기서는 저장 경로를 검사하며, JSON 스키마·ID 검사는 load가 담당합니다.
     pub fn save(&self, path: &Path) -> Result<()> {
         crate::storage::validate_path(path)?;
         let parent = path.parent().context("Selection path has no parent")?;

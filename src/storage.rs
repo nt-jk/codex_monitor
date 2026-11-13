@@ -30,6 +30,7 @@ fn directory_at(exe: &Path, name: &str) -> Result<PathBuf> {
 
 /// 절대 경로와 기존 상위 경로의 실제 위치를 확인해 Codex/AppData 아래 저장을 거부합니다.
 /// 실행 파일 옆이라는 위치 선택은 directory가 담당하며, 이 함수는 금지 영역 검사를 맡습니다.
+/// 경로를 인수로 받는 호출자는 EXE 기준 경로를 전달할 책임이 있습니다.
 pub(crate) fn validate_path(path: &Path) -> Result<()> {
     ensure!(path.is_absolute(), "Viewer storage path must be absolute");
     // 단순 문자열 경로가 아닌 실제 상위 경로를 기준으로 금지 영역을 비교합니다.

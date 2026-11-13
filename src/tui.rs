@@ -1,4 +1,5 @@
-//! TUI(터미널 화면)의 렌더링, 키 입력, 선택 저장과 두 조회 worker를 연결합니다.
+//! TUI(터미널 화면)의 렌더링, 키 입력, 선택 저장과 세 조회 worker를 연결합니다.
+//! 세션 상태·계정 한도·대화 이력은 각각 연결과 채널을 가져 느린 조회가 다른 조회를 막지 않습니다.
 //! 여기의 OS 작업 스레드(std::thread)와 Codex 대화 Thread ID는 서로 다른 개념입니다.
 //! mpsc 채널은 UI → 조회 명령, worker → 조회 결과의 소유권을 전달해 공유 가변 상태를 줄입니다.
 
@@ -45,6 +46,7 @@ struct Query {
 
 /// 실제 줄바꿈된 행 수로 스크롤 범위를 제한하고 오른쪽에 위치 막대를 그립니다.
 /// Paragraph와 같은 폭으로 계산하므로 한글·긴 문장·창 크기 변경에도 위치가 맞습니다.
+/// 여기서는 이미 받은 한 페이지를 그릴 뿐, 다음 API 페이지를 읽거나 세션에 입력하지 않습니다.
 fn render_conversation(frame: &mut ratatui::Frame, body: &str, title: &str, scroll: &mut u16) {
     let area = frame.area();
     let block = Block::default().borders(Borders::ALL).title(title);
@@ -52,9 +54,14 @@ fn render_conversation(frame: &mut ratatui::Frame, body: &str, title: &str, scro
     let paragraph = Paragraph::new(body).wrap(ratatui::widgets::Wrap { trim: false });
     let total = paragraph.line_count(inner.width);
     let height = usize::from(inner.height);
+    // saturating_sub는 내용이 화면보다 짧아도 0 아래로 내려가지 않게 합니다.
+    // Paragraph의 세로 위치가 u16이므로 최대 65,535줄까지만 건너뛸 수 있습니다.
+    // 이를 넘는 한 페이지에서는 total의 끝에 닿기 전에 위치와 진행률이 상한에 도달합니다.
     let maximum = total.saturating_sub(height).min(u16::MAX as usize);
+    // &mut로 받은 원래 화면 상태를 수정해 내용/창 크기가 바뀐 뒤에도 유효한 위치를 유지합니다.
     *scroll = (*scroll).min(maximum as u16);
     let position = usize::from(*scroll);
+    // 스크롤할 필요가 없어 분모가 0이면 checked_div가 None을 주므로 100%로 표시합니다.
     let percent = (position * 100).checked_div(maximum).unwrap_or(100);
     let first = if total == 0 || height == 0 {
         0
@@ -156,7 +163,7 @@ fn heading_lines(
     lines
 }
 
-// Wrap header text without dropping the mode badge or key colors.
+// 헤더의 모드 배지와 설정의 Effort 색상이 줄바꿈으로 사라지지 않게 합니다.
 /// 색·굵기 정보를 유지하면서 터미널의 표시 칸 수에 맞춰 줄을 나눕니다.
 /// 한글처럼 여러 칸을 차지하는 문자는 바이트 수 대신 실제 표시 폭으로 계산합니다.
 fn wrap_styled_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
@@ -169,6 +176,8 @@ fn wrap_styled_line(line: Line<'static>, width: usize) -> Vec<Line<'static>> {
         for ch in span.content.chars() {
             let size = Span::raw(ch.to_string()).width();
             if used > 0 && used + size > width {
+                // mem::take는 쌓아 둔 값을 결과로 옮기고 원래 변수에는 빈 기본값을 남깁니다.
+                // 다음 줄을 계속 만들 수 있으며 문자열을 매번 복제하지 않습니다.
                 current
                     .spans
                     .push(Span::styled(std::mem::take(&mut part), span.style));
@@ -247,6 +256,7 @@ struct Observation {
 struct ScreenGuard;
 
 // 'a로 표시한 필드는 화면을 만드는 동안 원본 문자열/관측값을 빌립니다.
+// settings는 문자열과 색상을 소유한 Line이므로 별도의 원본 문자열을 빌리지 않습니다.
 struct SessionDisplay<'a> {
     id: &'a str,
     title: &'a str,
@@ -263,6 +273,7 @@ struct SessionDisplay<'a> {
 
 /// 상세의 Model/Effort를 독립된 줄로 만들고 Effort 값에만 단계별 색상을 적용합니다.
 /// 조회 실패·지연이면 이전 설정을 숨기며, 알 수 없는 effort 값은 기본색으로 보존합니다.
+/// 메타데이터의 세션 설정을 표시할 뿐 현재 요청에 실제 사용된 모델을 확인하거나 변경하지 않습니다.
 fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) -> Line<'static> {
     if !available {
         return Line::raw(if lang == Language::Kor {
@@ -274,7 +285,10 @@ fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) ->
     let Some(thread) = thread else {
         return Line::raw(lang.text(Text::NotProvided));
     };
+    // as_deref는 Option<String>의 문자열을 복사하지 않고 Option<&str>로 빌립니다.
     let effort = thread.reasoning_effort.as_deref();
+    // 이 앱의 사용자 지정 팔레트입니다. xhigh/max는 서로 다른 RGB 주황, ultra는 밝은 보라입니다.
+    // 새 단계가 생기거나 값이 없으면 알려진 단계로 추측하지 않고 기본색을 사용합니다.
     let color = match effort {
         Some("low") => Some(Color::White),
         Some("medium") => Some(Color::Green),
@@ -299,6 +313,7 @@ fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) ->
             color.map_or_else(Style::default, |color| Style::default().fg(color)),
         ),
     ];
+    // 메모리에 로드되지 않은 세션의 설정은 최근 저장값임을 표시합니다. resume 요청은 하지 않습니다.
     if matches!(thread.status, Status::NotLoaded) {
         spans.push(Span::raw(if lang == Language::Kor {
             " (최근 저장 설정)"
@@ -309,8 +324,6 @@ fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) ->
     Line::from(spans)
 }
 
-// Keep one table row per session, even when its cell contains several detail lines.
-// This lets arrow keys and TableState continue to refer to sessions, not detail lines.
 /// 한 세션의 요약과 선택적 상세를 하나의 Table 행으로 만듭니다.
 /// 상세가 여러 줄이어도 방향키 선택은 세션 단위이며 회색 포커스 배경은 요약 줄에만 적용합니다.
 fn session_row(
@@ -328,7 +341,7 @@ fn session_row(
         width,
         style,
     );
-    // Fill the line so focus covers the summary width, including trailing space.
+    // 요약 끝의 빈 칸까지 채워 포커스 배경이 요약 줄 전체 폭을 덮도록 합니다.
     summary
         .spans
         .push(Span::raw(" ".repeat(width.saturating_sub(summary.width()))));
@@ -422,6 +435,7 @@ fn session_row(
             width,
         ));
         if let Some(settings) = session.settings {
+            // 설정을 detail 문자열에 붙이지 않고 새 줄로 시작해 Effort의 Span 색상을 보존합니다.
             let indent = width.saturating_sub(1).min(6);
             for line in wrap_styled_line(settings, width.saturating_sub(indent)) {
                 let mut spans = vec![Span::raw(" ".repeat(indent))];
@@ -673,8 +687,6 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
     }
 }
 
-// Account reads may involve a service round trip. Keep their connection and
-// 60-second polling independent from the 5-second thread metadata worker.
 /// 계정 한도 전용 연결로 조회 요청을 처리해 느린 계정 서비스가 세션 조회를 막지 않게 합니다.
 /// 오류 후에는 다음 요청에서 재접속합니다. 60초 간격 조절은 UI 루프가 담당합니다.
 fn rate_limit_worker(
@@ -714,20 +726,23 @@ pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
 
 /// 선택 복원·백그라운드 조회·화면 그리기·키 입력·선택 저장을 조율하는 TUI 실행 함수입니다.
 /// 조회 완료 후 세션 5초/계정 60초 간격으로 다시 요청하며 busy 플래그로 중복 요청을 막습니다.
+/// 대화 조회는 화면 진입·페이지 이동·수동 갱신 때만 요청하며 본문을 파일에 저장하지 않습니다.
 /// 손상된 선택 JSON은 화면 준비 전에 오류로 반환하고, 실행 중 저장 실패는 화면에 표시합니다.
 pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Result<()> {
     anyhow::ensure!(
         io::stdout().is_terminal() && io::stdin().is_terminal(),
         lang.text(Text::Terminal)
     );
-    // Invalid JSON stops before terminal setup and before any save is possible.
+    // 손상된 JSON이면 터미널 모드 변경과 저장 전에 중단해 기존 선택 파일을 보호합니다.
     let mut selection = Selection::load(&path)
         .with_context(|| format!("{}: {}", lang.text(Text::LoadFailed), path.display()))?;
     logging::event(
         "selection_loaded",
         json!({"count":selection.selected_threads.len(),"filter":selection.list_filter.label()}),
     );
-    // 송신자/수신자를 각 스레드에 넘깁니다. UI가 종료해 채널이 닫히면 worker도 루프를 끝냅니다.
+    // 세 worker마다 명령/결과 채널을 따로 만듭니다. 연결도 각 worker가 독립적으로 소유합니다.
+    // 채널이 닫히면 worker는 다음 수신/전송에서 종료를 감지합니다. UI는 join으로 종료를 기다리지 않습니다.
+    // 앱 프로세스가 끝나면 진행 중인 worker도 함께 끝나므로 모든 조회의 완료를 보장하지 않습니다.
     let (commands, receiver) = mpsc::channel();
     let (sender, results) = mpsc::channel();
     let (quota_commands, quota_receiver) = mpsc::channel();
@@ -739,6 +754,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
         crate::history::worker(history_socket, lang, history_receiver, history_sender)
     });
     let mut history: Option<crate::history::View> = None;
+    // 대화 화면을 닫고 다른 세션을 열어도 이 번호는 유지되어 과거 응답과 새 응답을 구분합니다.
     let mut history_generation = 0u64;
     let quota_socket = socket.clone();
     // move 클로저는 캡처한 연결 경로와 채널의 소유권을 새 OS 스레드로 이동합니다.
@@ -765,12 +781,16 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut quota_busy = false;
     let mut next_quota_refresh = Instant::now();
     loop {
+        // try_recv는 기다리지 않습니다. 결과가 없으면 바로 다음 UI 처리로 넘어갑니다.
         while let Ok(update) = history_results.try_recv() {
+            // as_mut는 현재 View를 수정할 수 있게 빌리고, filter는 세대가 같은 응답만 통과시킵니다.
+            // 닫힌 화면이나 이전 페이지의 늦은 결과가 지금 보고 있는 대화를 덮어쓰지 못합니다.
             if let Some(view) = history
                 .as_mut()
                 .filter(|v| v.generation == update.generation)
             {
                 view.busy = false;
+                // 대화의 checked는 응답을 처리한 시각이며 실패 결과를 받은 경우에도 갱신됩니다.
                 view.checked = Some(
                     Utc::now()
                         .with_timezone(&seoul())
@@ -883,6 +903,8 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
         // 4. 현재 메모리 상태로 화면을 그립니다. 이 클로저 안에서 데몬 조회를 하지 않습니다.
         terminal.draw(|frame| {
             if let Some(view) = &mut history {
+                // 대화 화면을 그리더라도 위에서 실행한 세션/계정 조회 예약과 결과 처리는 계속됩니다.
+                // 아래 return은 draw 클로저만 끝내며, 바깥 UI 루프나 Codex 작업을 끝내지 않습니다.
                 let ko = lang == Language::Kor;
                 let title = if ko { "대화 · 저장된 메시지" } else { "Conversation · persisted messages" };
                 let notice = if ko { "Esc 돌아가기 | ↑/↓ PgUp/PgDn 스크롤 | n/ㅜ 이전 대화 p/ㅔ 복귀 | r/ㄱ 최신 갱신 | q/ㅂ 종료" } else { "Esc back | arrows/PgUp/PgDn scroll | n older p newer | r latest | q quit" };
@@ -1101,26 +1123,34 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             if key.kind != KeyEventKind::Press {
                 continue;
             }
+            // 대화 화면에서는 전용 키만 처리한 뒤 continue하므로 목록의 선택/필터 키가 실행되지 않습니다.
             if let Some(view) = history.as_mut() {
                 let mut query = false;
                 match key.code {
                     KeyCode::Char('q' | 'ㅂ') => break,
                     KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
                     KeyCode::Esc => {
+                        // View를 버려 화면 본문을 해제하고 목록으로 돌아갑니다. 세션 중단 API는 호출하지 않습니다.
+                        // 진행 중인 조회는 취소하지 않으며 늦은 결과는 위의 세대 검사에서 반영되지 않습니다.
                         history = None;
                         continue;
                     }
+                    // 방향키/PgUp/PgDn은 받은 페이지 안의 표시 줄만 이동하며 네트워크 요청은 하지 않습니다.
+                    // saturating_add/sub는 u16의 범위를 넘거나 0 아래로 내려가도 값이 순환하지 않게 합니다.
                     KeyCode::Down => view.scroll = view.scroll.saturating_add(1),
                     KeyCode::Up => view.scroll = view.scroll.saturating_sub(1),
                     KeyCode::PageDown => view.scroll = view.scroll.saturating_add(10),
                     KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(10),
                     KeyCode::Char('r' | 'ㄱ') if !view.busy => {
+                        // cursor=None인 첫 페이지가 최신 20턴입니다. r은 과거 페이지 방문 기록도 초기화합니다.
                         view.cursors = vec![None];
                         view.page = None;
                         query = true;
                     }
                     KeyCode::Char('n' | 'ㅜ') if !view.busy => {
+                        // API의 다음 cursor는 더 오래된 페이지를 가리킵니다. 화면 스크롤과는 별도 이동입니다.
                         if let Some(cursor) = view.page.as_ref().and_then(|p| p.next.clone()) {
+                            // 이미 방문한 cursor가 다시 오면 순환 조회를 막고 기존 페이지에서 오류를 표시합니다.
                             if view.cursors.iter().any(|c| c.as_ref() == Some(&cursor)) {
                                 view.error = Some("Repeated history cursor".into());
                             } else {
@@ -1131,6 +1161,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         }
                     }
                     KeyCode::Char('p' | 'ㅔ') if !view.busy && view.cursors.len() > 1 => {
+                        // 방문 cursor를 하나 제거한 뒤 이전에 보던 새 페이지를 다시 읽습니다. 본문 캐시는 아닙니다.
                         view.cursors.pop();
                         view.page = None;
                         query = true;
@@ -1138,6 +1169,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     _ => {}
                 }
                 if query {
+                    // 실제 조회가 필요한 키만 세대를 올려 worker로 보내고 View의 busy/scroll을 갱신합니다.
                     history_generation += 1;
                     history_commands.send(view.query(history_generation))?;
                 }

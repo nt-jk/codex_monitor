@@ -84,6 +84,7 @@ pub fn verify_peer(socket: RawSocket) -> io::Result<()> {
     }
     let process = unsafe { OwnedHandle::from_raw_handle(process) };
     let peer = process_token(process.as_raw_handle())?;
+    // GetCurrentProcess의 특수 핸들은 닫지 않습니다. 조회용 토큰은 새 핸들을 받아 소유합니다.
     let current = process_token(unsafe { GetCurrentProcess() })?;
     let peer_user = token_user(peer.as_raw_handle())?;
     let current_user = token_user(current.as_raw_handle())?;
