@@ -7,6 +7,10 @@
 **개발 환경:** Windows 11, PowerShell, Visual Studio Community 2026 (MSVC + Windows SDK), Rust stable MSVC  
 **코드 자산:** 기존 `codex-session-probe` 프로토타입; 원본 ZIP은 별도 Library 링크 (README 참조).
 
+## 2026-11-13 후속 계획
+
+사용자는 여러 CLI(예: 10개)의 상태를 한곳에서 관찰하다가 Ready/Needs input 세션에 지시·답변·승인 결정을 전달하고 목록으로 돌아오는 통합 모니터를 요청했다. 전체 세션 대화 조회, 상태별 개입, 동시 입력·종료 영향과 검증 기준을 [IMPLEMENTATION_PLAN.md의 P5~P8](IMPLEMENTATION_PLAN.md#확장-목표--여러-세션을-관찰하고-필요한-세션에만-개입)에 상세 저장했다. 현재는 계획이며 제어 기능 구현·쓰기 API 시험·AGENTS.md 정책 변경은 하지 않았다. 아래 읽기 전용 목표는 초기 설계 이력으로 보존한다.
+
 ## A. 한 줄 목표
 
 > 현재 실행 중인 Codex App Server 데몬을 읽기 전용으로 조회하여, 세션을 기간 필터로 찾아 체크한 뒤 **선택한 세션의 상태만** Rust TUI에 모아 표시한다. 선택 정보만 별도 JSON에 저장하고 Codex 내부 파일은 바꾸지 않는다.
