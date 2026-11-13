@@ -1,6 +1,6 @@
 # Codex Session Monitor
 
-현재 저장소에는 인계 문서를 바탕으로 새로 구현한 Rust 앱 `codex-session-probe` v0.2.0이 있습니다. 이전 프로토타입의 원본 복원은 아닙니다. Windows의 기존 Codex 데몬에만 연결하며, 세션 생성·재개·중단 API는 호출하지 않습니다.
+현재 저장소에는 인계 문서를 바탕으로 새로 구현한 Rust 앱 `codex-session-probe` v0.3.0이 있습니다. 이전 프로토타입의 원본 복원은 아닙니다. Windows의 기존 Codex 데몬에만 연결하며, 세션 생성·재개·중단 API는 호출하지 않습니다.
 
 Windows에서는 다음 배치 명령을 사용할 수 있습니다. 기본 빌드는 `cargo build --release --locked -j <CPU 수>`이며 Windows의 NUMBER_OF_PROCESSORS 값을 사용합니다(없으면 8). 현재 PC에서는 16개 작업입니다. 다른 작업 폴더에서 호출해도 프로젝트 폴더를 기준으로 실행하며 Cargo 종료 코드를 반환합니다. Cargo도 기본적으로 CPU 수에 맞춰 병렬 빌드하므로 이 옵션만으로 속도 향상을 보장하지는 않습니다.
 
