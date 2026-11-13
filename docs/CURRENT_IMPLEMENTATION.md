@@ -241,3 +241,12 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 실제 0.167.2의 두 Loaded 세션에서 모델·effort 필드 수신과 표시 대상 메시지 66개/24개를 읽었다. 이는 당시 페이지 결과이며 본문은 출력/파일 저장하지 않았다. 사전 PowerShell proxy 타임아웃과 달리 구현된 Rust 클라이언트의 opt-in 시험은 통과했다. 실제 터미널에서 새 대화 화면의 전체 키 조작과 장시간 사용은 아직 미검증이다. 새 기능의 실제 이름 변경·메시지 전송은 구현/실행하지 않았다. 상세는 FEATURE_FEASIBILITY_REPORT.md를 따른다.
 
 대화 화면 오른쪽에 세로 스크롤바, 하단에 현재 줄 범위/전체 표시 줄 수와 진행률을 표시합니다. 줄 수는 현재 창 폭에서 실제 줄바꿈된 결과를 사용하며, 끝을 넘는 스크롤과 창 크기 변경 시 위치를 제한합니다. 스크롤바는 위치 표시용이며 키보드 스크롤을 사용합니다. API의 20턴 이력 묶음과 화면 스크롤은 별개입니다.
+
+## 2026-11-13 상세 줄 분리와 Effort 색상
+
+- `상세: 경로 | 세션 설정 (요청별 실행 정보 아님)` 아래에 `Model: … / Effort: …`를 별도 줄로 표시한다. 좁은 창에서도 6칸 들여쓰기와 값의 색상을 유지한다.
+- 사용자 지정 색상: low=흰색, medium=녹색, high=노랑, xhigh=주황(RGB 255,165,0), max=진한 주황(RGB 255,95,0), ultra=밝은 보라색(LightMagenta). Effort 값에만 색을 적용하며 미제공·알 수 없는 값은 기본색이다. CLI 색상을 그대로 복제한 매핑은 아니다.
+- 표시 함수 `session_settings`는 기존 `thread/read` 응답의 선택적 `model`/`reasoningEffort`와 `status`를 사용한다. 누락은 미제공, 조회 오류·지연은 확인 불가로 표시하며 notLoaded의 최근 저장 설정 안내를 유지한다. API 요청·응답 계약과 CLI JSON 출력에는 변경이 없고 조회·저장 부작용을 추가하지 않는다.
+- 실행 및 검증: `cargo test --locked` 52개 통과·실제 데몬용 시험 2개 ignored, `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked` 통과. TestBackend에서 한글·영문, 폭 118/40/32, 6단계 색상, 줄 분리·줄바꿈·설정 누락·오류 처리를 확인했다.
+- `.\target\release\codex-session-probe.exe`를 PTY로 실행하여 실제 Loaded 두 세션의 Enter 상세 줄 분리와 q 정상 종료를 확인했다. 당시 Effort 수신값은 xhigh/high였다. 나머지 단계는 모의 렌더링으로 검증했으며 실제 터미널 테마에서의 모든 색상 육안 비교는 하지 않았다. 세션 설정과 선택 목록은 변경하지 않았다.
+- 후속 요청으로 ultra를 밝은 보라색(`LightMagenta`)으로 변경했다. `cargo test --locked settings_` 3개와 `cargo build --release --locked` 재통과. README에 색상 비교 이미지를 추가했다. 실제 ultra 세션의 터미널 색상 육안 확인은 하지 않았다.

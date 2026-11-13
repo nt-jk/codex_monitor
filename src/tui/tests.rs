@@ -262,6 +262,7 @@ fn render_sessions(expanded: bool, lang: Language, selected: usize) -> String {
                 status: "Working",
                 checked: "15:13:37",
                 detail: r"D:\example\long-project-path\nested-directory\workspace",
+                settings: None,
                 selected: true,
                 focused: id == "mock-other-id" && selected == 1
                     || id == "mock-detail-id" && selected == 0,
@@ -592,6 +593,7 @@ fn received_context_displays_capacity_and_last_request_separately() {
                             status: "Ready",
                             checked: "15:13:37",
                             detail: "D:\\example",
+                            settings: None,
                             selected: true,
                             focused: false,
                             editable: true,
@@ -769,6 +771,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
                     status: "Ready",
                     checked: "15:13:37",
                     detail: "hidden-detail",
+                    settings: None,
                     selected: true,
                     focused: false,
                     editable: true,
@@ -864,6 +867,7 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
                     status: "Working",
                     checked: "12:00:00",
                     detail: "",
+                    settings: None,
                     selected: true,
                     focused: true,
                     editable,
@@ -1001,4 +1005,130 @@ fn conversation_scrollbar_tracks_wrapped_content_and_clamps_end() {
                 .any(|c| c.symbol() == "█")
         );
     }
+}
+
+/// 설정을 상세 다음 줄에 표시하고 좁은 창에서도 Effort 값에만 지정 색상이 남는지 검증합니다.
+#[test]
+fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
+    for lang in [Language::Kor, Language::Eng] {
+        for (effort, color) in [
+            ("low", Color::White),
+            ("medium", Color::Green),
+            ("high", Color::Yellow),
+            ("xhigh", Color::Rgb(255, 165, 0)),
+            ("max", Color::Rgb(255, 95, 0)),
+            ("ultra", Color::LightMagenta),
+        ] {
+            let thread: Thread = serde_json::from_value(json!({
+                "id": "mock-settings", "createdAt": 0, "status": {"type": "notLoaded"},
+                "model": "gpt-6.1-sol", "reasoningEffort": effort,
+            }))
+            .unwrap();
+            for width in [118, 40, 32] {
+                let mut terminal =
+                    Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+                let detail = if lang == Language::Kor {
+                    r"D:\work | 세션 설정 (요청별 실행 정보 아님)"
+                } else {
+                    r"D:\work | Session settings (not per-request telemetry)"
+                };
+                let row = session_row(
+                    SessionDisplay {
+                        id: &thread.id,
+                        title: "Settings test",
+                        status: "Inactive",
+                        checked: "12:00:00",
+                        detail,
+                        settings: Some(session_settings(Some(&thread), true, lang)),
+                        selected: false,
+                        focused: true,
+                        editable: true,
+                        expanded: true,
+                        token_usage: None,
+                    },
+                    width as usize,
+                    lang,
+                    Style::default(),
+                );
+                terminal
+                    .draw(|frame| {
+                        frame.render_widget(Table::new([row], [Constraint::Min(0)]), frame.area());
+                    })
+                    .unwrap();
+                let buffer = terminal.backend().buffer();
+                let rendered: Vec<String> = buffer
+                    .content
+                    .chunks(width as usize)
+                    .map(|cells| {
+                        let mut text = String::new();
+                        let mut x = 0;
+                        while x < cells.len() {
+                            text.push_str(cells[x].symbol());
+                            x += Span::raw(cells[x].symbol()).width().max(1);
+                        }
+                        text
+                    })
+                    .collect();
+                let model_y = rendered
+                    .iter()
+                    .position(|line| line.contains("Model:"))
+                    .unwrap();
+                assert!(model_y > 0);
+                assert!(
+                    rendered[..model_y]
+                        .iter()
+                        .any(|line| line.contains("D:\\work"))
+                );
+                assert!(rendered[model_y - 1].trim_end().ends_with(')'));
+                assert!(rendered[model_y].starts_with("      Model: gpt-6.1-sol"));
+                let settings_text: String =
+                    rendered[model_y..].iter().map(|line| line.trim()).collect();
+                assert!(
+                    settings_text.starts_with(&format!("Model: gpt-6.1-sol / Effort: {effort}"))
+                );
+                assert!(settings_text.ends_with(if lang == Language::Kor {
+                    "(최근 저장 설정)"
+                } else {
+                    "(persisted settings)"
+                }));
+                let colored: String = buffer.content[model_y * width as usize..]
+                    .iter()
+                    .filter(|cell| cell.fg == color)
+                    .map(|cell| cell.symbol())
+                    .collect();
+                assert_eq!(
+                    colored, effort,
+                    "{lang:?} width={width}: only the effort value is colored"
+                );
+            }
+        }
+    }
+}
+
+/// 실패·지연은 이전 설정을 숨기고, 누락·새로운 effort 값은 색상을 추정하지 않습니다.
+#[test]
+fn settings_hide_unavailable_values_and_keep_unknown_effort_neutral() {
+    let mut thread: Thread = serde_json::from_value(json!({
+        "id": "mock-settings", "createdAt": 0, "status": {"type": "idle"},
+        "model": "gpt-6.1-sol", "reasoningEffort": "future-level",
+    }))
+    .unwrap();
+    for lang in [Language::Kor, Language::Eng] {
+        let unavailable = session_settings(Some(&thread), false, lang);
+        assert!(!unavailable.to_string().contains("gpt-6.1-sol"));
+        assert!(!unavailable.to_string().contains("future-level"));
+        assert_eq!(
+            session_settings(None, true, lang).to_string(),
+            lang.text(Text::NotProvided)
+        );
+        let settings = session_settings(Some(&thread), true, lang);
+        assert!(settings.to_string().contains("future-level"));
+        assert!(settings.spans.iter().all(|span| span.style.fg.is_none()));
+    }
+    thread.reasoning_effort = None;
+    assert!(
+        session_settings(Some(&thread), true, Language::Kor)
+            .to_string()
+            .ends_with("Effort: 미제공")
+    );
 }

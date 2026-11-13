@@ -183,6 +183,12 @@ Connected. No session list requested.
 
 Enter 상세에서 세션 Model/Effort를 확인합니다. 현재 세션 설정이며 요청별 실제 실행 모델을 뜻하지 않습니다. Inactive는 최근 저장 설정으로 표시합니다.
 
+Model/Effort는 상세 아래 별도 줄에 표시합니다. Effort 값의 색상은 `low` 흰색 → `medium` 녹색 → `high` 노랑 → `xhigh` 주황(RGB 255,165,0) → `max` 진한 주황(RGB 255,95,0) → `ultra` 밝은 보라색입니다. 미제공·알 수 없는 값은 기본색을 사용하며, 창이 좁아 줄바꿈되어도 색상과 들여쓰기를 유지합니다.
+
+![Effort 색상 비교](docs/assets/effort-colors.png)
+
+ANSI 색상 견본은 예시이며 실제 색조는 터미널 테마에 따릅니다. xhigh/max의 RGB 값은 각각 별도로 지정합니다.
+
 현재 행에서 `c/ㅊ`로 읽기 전용 대화를 엽니다. 사용자 입력과 Codex의 진행 설명·답변을 표시합니다. `Esc` 복귀, 방향키/PgUp/PgDn 스크롤, `n/ㅜ` 이전 대화 페이지, `p/ㅔ` 복귀, `r/ㄱ` 최신 페이지 갱신입니다. 대화는 자동 갱신하지 않으며 마지막 조회 시각을 KST로 표시합니다. 도구 결과는 제외하고 첨부는 표시만 합니다. 본문은 저장/로그하지 않습니다.
 
 이름 변경·메시지 전송·도구 기록 확장 가능성과 검증 범위는 [기능 조사 보고서](docs/FEATURE_FEASIBILITY_REPORT.md)를 참고하세요.

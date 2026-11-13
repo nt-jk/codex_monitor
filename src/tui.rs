@@ -253,11 +253,60 @@ struct SessionDisplay<'a> {
     status: &'a str,
     checked: &'a str,
     detail: &'a str,
+    settings: Option<Line<'static>>,
     selected: bool,
     focused: bool,
     editable: bool,
     expanded: bool,
     token_usage: Option<&'a TokenUsageObservation>,
+}
+
+/// 상세의 Model/Effort를 독립된 줄로 만들고 Effort 값에만 단계별 색상을 적용합니다.
+/// 조회 실패·지연이면 이전 설정을 숨기며, 알 수 없는 effort 값은 기본색으로 보존합니다.
+fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) -> Line<'static> {
+    if !available {
+        return Line::raw(if lang == Language::Kor {
+            "확인 불가"
+        } else {
+            "Unavailable"
+        });
+    }
+    let Some(thread) = thread else {
+        return Line::raw(lang.text(Text::NotProvided));
+    };
+    let effort = thread.reasoning_effort.as_deref();
+    let color = match effort {
+        Some("low") => Some(Color::White),
+        Some("medium") => Some(Color::Green),
+        Some("high") => Some(Color::Yellow),
+        Some("xhigh") => Some(Color::Rgb(255, 165, 0)),
+        Some("max") => Some(Color::Rgb(255, 95, 0)),
+        Some("ultra") => Some(Color::LightMagenta),
+        _ => None,
+    };
+    let mut spans = vec![
+        Span::raw(format!(
+            "Model: {} / Effort: ",
+            clean(
+                thread
+                    .model
+                    .as_deref()
+                    .unwrap_or(lang.text(Text::NotProvided))
+            )
+        )),
+        Span::styled(
+            clean(effort.unwrap_or(lang.text(Text::NotProvided))),
+            color.map_or_else(Style::default, |color| Style::default().fg(color)),
+        ),
+    ];
+    if matches!(thread.status, Status::NotLoaded) {
+        spans.push(Span::raw(if lang == Language::Kor {
+            " (최근 저장 설정)"
+        } else {
+            " (persisted settings)"
+        }));
+    }
+    Line::from(spans)
 }
 
 // Keep one table row per session, even when its cell contains several detail lines.
@@ -372,6 +421,14 @@ fn session_row(
             ),
             width,
         ));
+        if let Some(settings) = session.settings {
+            let indent = width.saturating_sub(1).min(6);
+            for line in wrap_styled_line(settings, width.saturating_sub(indent)) {
+                let mut spans = vec![Span::raw(" ".repeat(indent))];
+                spans.extend(line.spans);
+                lines.push(Line::from(spans));
+            }
+        }
     }
     let height = lines.len().min(u16::MAX as usize) as u16;
     Row::new([Cell::from(UiText::from(lines))]).height(height)
@@ -920,16 +977,12 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         .map(|t| format!("{} {}", lang.waiting(t), clean(&t.cwd)))
                         .unwrap_or_default()
                 });
-                if expanded.as_deref() == Some(id) {
+                let settings = if expanded.as_deref() == Some(id) {
                     let ko = lang == Language::Kor;
                     let label = if ko { "세션 설정 (요청별 실행 정보 아님)" } else { "Session settings (not per-request telemetry)" };
-                    let settings = if error.is_some() || stale {
-                        if ko { "확인 불가".to_owned() } else { "Unavailable".to_owned() }
-                    } else if let Some(t) = thread {
-                        format!("Model: {} / Effort: {}{}", clean(t.model.as_deref().unwrap_or(lang.text(Text::NotProvided))), clean(t.reasoning_effort.as_deref().unwrap_or(lang.text(Text::NotProvided))), if matches!(t.status, Status::NotLoaded) { if ko { " (최근 저장 설정)" } else { " (persisted settings)" } } else { "" })
-                    } else { lang.text(Text::NotProvided).into() };
-                    detail = format!("{detail} | {label}: {settings}");
-                }
+                    detail = format!("{detail} | {label}");
+                    Some(session_settings(thread, error.is_none() && !stale, lang))
+                } else { None };
                 let style = match status {
                     "Working" => Style::default().fg(Color::Green),
                     "Ready" => Style::default().fg(Color::Cyan),
@@ -952,6 +1005,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         },
                         checked: &checked,
                         detail: &detail,
+                        settings,
                         selected: selection.has(id),
                         focused: focused_id.as_deref() == Some(id),
                         editable: !monitor,
