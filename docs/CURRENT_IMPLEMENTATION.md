@@ -233,3 +233,11 @@ Codex 내부 파일을 직접 열거나 수정하는 코드는 없다. 서버 �
 - 검증: `cargo test --locked` 21개 통과, `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings` 통과. 기존 `target/release` EXE 접근 거부로 기본 릴리스 빌드는 실패했으며 실행 중인 프로그램은 종료하지 않았다. `cargo build --release --locked --target-dir target/build-onboarding` 성공.
 - 새 릴리스 EXE 복사본을 격리 폴더에서 PTY로 실행. 존재하지 않는 시험 소켓과 가짜 선택 JSON만 사용하여 한국어 빈 선택 Enter 진입 방지, 선택 1개 Enter 진입, Space 후 행 유지와 안내, Esc 복귀, q 종료, 저장 선택 유지 확인. 영어 화면 안내/모니터 진입/Space 행 유지/q 종료도 확인. 실제 데몬 연결과 상태 갱신은 이번 UI 변경 시험에서 재검증하지 않음.
 - 새 실행 명령: `.\target\build-onboarding\release\codex-session-probe.exe`. 해당 EXE는 자신의 폴더 아래 data/logs를 사용하므로 기존 실행 파일 옆 선택 데이터와 분리된다.
+
+## 2026-11-13 모델·effort 및 읽기 전용 대화
+
+Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대화는 별도 worker가 20턴 페이지를 읽으며 사용자/Codex 메시지만 표시하고 원래 목록·계정 조회는 계속 동작한다. Esc 복귀, n/p 페이지, r 최신 갱신, 방향키/PgUp/PgDn 스크롤. 본문은 화면 종료 시 해제한다. 세대 번호로 닫힌 화면/이전 대상의 응답을 무시한다.
+
+실제 0.167.2의 두 Loaded 세션에서 모델·effort 필드 수신과 표시 대상 메시지 66개/24개를 읽었다. 이는 당시 페이지 결과이며 본문은 출력/파일 저장하지 않았다. 사전 PowerShell proxy 타임아웃과 달리 구현된 Rust 클라이언트의 opt-in 시험은 통과했다. 실제 터미널에서 새 대화 화면의 전체 키 조작과 장시간 사용은 아직 미검증이다. 새 기능의 실제 이름 변경·메시지 전송은 구현/실행하지 않았다. 상세는 FEATURE_FEASIBILITY_REPORT.md를 따른다.
+
+대화 화면 오른쪽에 세로 스크롤바, 하단에 현재 줄 범위/전체 표시 줄 수와 진행률을 표시합니다. 줄 수는 현재 창 폭에서 실제 줄바꿈된 결과를 사용하며, 끝을 넘는 스크롤과 창 크기 변경 시 위치를 제한합니다. 스크롤바는 위치 표시용이며 키보드 스크롤을 사용합니다. API의 20턴 이력 묶음과 화면 스크롤은 별개입니다.

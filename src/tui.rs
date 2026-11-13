@@ -23,7 +23,10 @@ use ratatui::{
     layout::{Constraint, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text as UiText},
-    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
+    widgets::{
+        Block, Borders, Cell, Paragraph, Row, Scrollbar, ScrollbarOrientation, ScrollbarState,
+        Table, TableState,
+    },
 };
 use serde_json::json;
 use std::{
@@ -38,6 +41,47 @@ use std::{
 struct Query {
     candidates: bool,
     selected: Vec<String>,
+}
+
+/// 실제 줄바꿈된 행 수로 스크롤 범위를 제한하고 오른쪽에 위치 막대를 그립니다.
+/// Paragraph와 같은 폭으로 계산하므로 한글·긴 문장·창 크기 변경에도 위치가 맞습니다.
+fn render_conversation(frame: &mut ratatui::Frame, body: &str, title: &str, scroll: &mut u16) {
+    let area = frame.area();
+    let block = Block::default().borders(Borders::ALL).title(title);
+    let inner = block.inner(area);
+    let paragraph = Paragraph::new(body).wrap(ratatui::widgets::Wrap { trim: false });
+    let total = paragraph.line_count(inner.width);
+    let height = usize::from(inner.height);
+    let maximum = total.saturating_sub(height).min(u16::MAX as usize);
+    *scroll = (*scroll).min(maximum as u16);
+    let position = usize::from(*scroll);
+    let percent = (position * 100).checked_div(maximum).unwrap_or(100);
+    let first = if total == 0 || height == 0 {
+        0
+    } else {
+        position + 1
+    };
+    let block = block.title_bottom(format!(
+        " {first}–{} / {total} · {percent}% ",
+        (position + height).min(total)
+    ));
+    frame.render_widget(block, area);
+    frame.render_widget(paragraph.scroll((*scroll, 0)), inner);
+    if maximum > 0 && inner.height > 0 {
+        let mut state = ScrollbarState::new(maximum + 1)
+            .position(position)
+            .viewport_content_length(height);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(Some("▲"))
+                .end_symbol(Some("▼"))
+                .thumb_symbol("█")
+                .track_symbol(Some("│"))
+                .style(Style::default().fg(Color::Cyan)),
+            area,
+            &mut state,
+        );
+    }
 }
 /// 목록 전체 오류와 개별 Thread 오류를 구분해 UI로 전달하는 한 번의 조회 결과입니다.
 struct Update {
@@ -631,6 +675,14 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let (sender, results) = mpsc::channel();
     let (quota_commands, quota_receiver) = mpsc::channel();
     let (quota_sender, quota_results) = mpsc::channel();
+    let (history_commands, history_receiver) = mpsc::channel();
+    let (history_sender, history_results) = mpsc::channel();
+    let history_socket = socket.clone();
+    std::thread::spawn(move || {
+        crate::history::worker(history_socket, lang, history_receiver, history_sender)
+    });
+    let mut history: Option<crate::history::View> = None;
+    let mut history_generation = 0u64;
     let quota_socket = socket.clone();
     // move 클로저는 캡처한 연결 경로와 채널의 소유권을 새 OS 스레드로 이동합니다.
     std::thread::spawn(move || worker(socket, receiver, sender));
@@ -656,6 +708,30 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut quota_busy = false;
     let mut next_quota_refresh = Instant::now();
     loop {
+        while let Ok(update) = history_results.try_recv() {
+            if let Some(view) = history
+                .as_mut()
+                .filter(|v| v.generation == update.generation)
+            {
+                view.busy = false;
+                view.checked = Some(
+                    Utc::now()
+                        .with_timezone(&seoul())
+                        .format("%H:%M:%S")
+                        .to_string(),
+                );
+                match update.result {
+                    Ok(page) => {
+                        view.page = Some(page);
+                        view.error = None;
+                    }
+                    Err(error) => {
+                        view.page = None;
+                        view.error = Some(format!("{error:#}"));
+                    }
+                }
+            }
+        }
         // 1. 필요한 조회를 예약합니다. 결과 대기는 try_recv로 처리해 키 입력을 막지 않습니다.
         if !quota_busy && Instant::now() >= next_quota_refresh {
             quota_commands.send(())?;
@@ -749,6 +825,21 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
         });
         // 4. 현재 메모리 상태로 화면을 그립니다. 이 클로저 안에서 데몬 조회를 하지 않습니다.
         terminal.draw(|frame| {
+            if let Some(view) = &mut history {
+                let ko = lang == Language::Kor;
+                let title = if ko { "대화 · 저장된 메시지" } else { "Conversation · persisted messages" };
+                let notice = if ko { "Esc 돌아가기 | ↑/↓ PgUp/PgDn 스크롤 | n/ㅜ 이전 대화 p/ㅔ 복귀 | r/ㄱ 최신 갱신 | q/ㅂ 종료" } else { "Esc back | arrows/PgUp/PgDn scroll | n older p newer | r latest | q quit" };
+                let mut body = format!("{notice}\nThread: {} · Page {}\n", clean(&view.id), view.cursors.len());
+                if let Some(checked) = &view.checked { body.push_str(&format!("Updated: {checked} KST\n")); }
+                if view.busy { body.push_str(if ko { "조회 중…\n" } else { "Loading…\n" }); }
+                if let Some(error) = &view.error { body.push_str(&clean(error)); }
+                if let Some(page) = &view.page {
+                    if page.messages.is_empty() { body.push_str(if ko { "표시할 메시지 없음" } else { "No messages" }); }
+                    body.push_str(&page.messages.join("\n"));
+                }
+                render_conversation(frame, &body, title, &mut view.scroll);
+                return;
+            }
             let mut heading_lines = heading_lines(
                 lang,
                 monitor,
@@ -824,11 +915,21 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     .and_then(|o| o.checked)
                     .map(|d| d.with_timezone(&seoul()).format("%H:%M:%S").to_string())
                     .unwrap_or_else(|| lang.text(Text::Never).into());
-                let detail = error.map(clean).unwrap_or_else(|| {
+                let mut detail = error.map(clean).unwrap_or_else(|| {
                     thread
                         .map(|t| format!("{} {}", lang.waiting(t), clean(&t.cwd)))
                         .unwrap_or_default()
                 });
+                if expanded.as_deref() == Some(id) {
+                    let ko = lang == Language::Kor;
+                    let label = if ko { "세션 설정 (요청별 실행 정보 아님)" } else { "Session settings (not per-request telemetry)" };
+                    let settings = if error.is_some() || stale {
+                        if ko { "확인 불가".to_owned() } else { "Unavailable".to_owned() }
+                    } else if let Some(t) = thread {
+                        format!("Model: {} / Effort: {}{}", clean(t.model.as_deref().unwrap_or(lang.text(Text::NotProvided))), clean(t.reasoning_effort.as_deref().unwrap_or(lang.text(Text::NotProvided))), if matches!(t.status, Status::NotLoaded) { if ko { " (최근 저장 설정)" } else { " (persisted settings)" } } else { "" })
+                    } else { lang.text(Text::NotProvided).into() };
+                    detail = format!("{detail} | {label}: {settings}");
+                }
                 let style = match status {
                     "Working" => Style::default().fg(Color::Green),
                     "Ready" => Style::default().fg(Color::Cyan),
@@ -946,10 +1047,60 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             if key.kind != KeyEventKind::Press {
                 continue;
             }
+            if let Some(view) = history.as_mut() {
+                let mut query = false;
+                match key.code {
+                    KeyCode::Char('q' | 'ㅂ') => break,
+                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                    KeyCode::Esc => {
+                        history = None;
+                        continue;
+                    }
+                    KeyCode::Down => view.scroll = view.scroll.saturating_add(1),
+                    KeyCode::Up => view.scroll = view.scroll.saturating_sub(1),
+                    KeyCode::PageDown => view.scroll = view.scroll.saturating_add(10),
+                    KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(10),
+                    KeyCode::Char('r' | 'ㄱ') if !view.busy => {
+                        view.cursors = vec![None];
+                        view.page = None;
+                        query = true;
+                    }
+                    KeyCode::Char('n' | 'ㅜ') if !view.busy => {
+                        if let Some(cursor) = view.page.as_ref().and_then(|p| p.next.clone()) {
+                            if view.cursors.iter().any(|c| c.as_ref() == Some(&cursor)) {
+                                view.error = Some("Repeated history cursor".into());
+                            } else {
+                                view.cursors.push(Some(cursor));
+                                view.page = None;
+                                query = true;
+                            }
+                        }
+                    }
+                    KeyCode::Char('p' | 'ㅔ') if !view.busy && view.cursors.len() > 1 => {
+                        view.cursors.pop();
+                        view.page = None;
+                        query = true;
+                    }
+                    _ => {}
+                }
+                if query {
+                    history_generation += 1;
+                    history_commands.send(view.query(history_generation))?;
+                }
+                continue;
+            }
             let mut changed = false;
             match key.code {
                 KeyCode::Char('q' | 'ㅂ') => break,
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                KeyCode::Char('c' | 'ㅊ') => {
+                    if let Some(id) = focused_id {
+                        let mut view = crate::history::View::new(id);
+                        history_generation += 1;
+                        history_commands.send(view.query(history_generation))?;
+                        history = Some(view);
+                    }
+                }
                 KeyCode::Down if count > 0 => {
                     table_state.select(Some((table_state.selected().unwrap_or(0) + 1) % count))
                 }

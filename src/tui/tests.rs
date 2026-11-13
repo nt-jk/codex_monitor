@@ -952,3 +952,53 @@ fn heading_separates_title_and_keeps_mode_colors_and_tab_hint_when_wrapped() {
         }
     }
 }
+
+/// 긴 한글 대화의 막대·끝 위치·창 크기 변경과 짧은 내용의 스크롤 제한을 검증합니다.
+#[test]
+fn conversation_scrollbar_tracks_wrapped_content_and_clamps_end() {
+    for width in [32, 80] {
+        let body = (0..100)
+            .map(|i| format!("{i}: 한글 대화의 긴 문장을 줄바꿈하여 보여 줍니다.\n"))
+            .collect::<String>()
+            + "END";
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 12)).unwrap();
+        let mut scroll = 0;
+        terminal
+            .draw(|f| render_conversation(f, &body, "Conversation", &mut scroll))
+            .unwrap();
+        let top = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .position(|c| c.symbol() == "█")
+            .unwrap();
+        scroll = u16::MAX;
+        terminal
+            .draw(|f| render_conversation(f, &body, "Conversation", &mut scroll))
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let bottom = buffer
+            .content
+            .iter()
+            .rposition(|c| c.symbol() == "█")
+            .unwrap();
+        let text: String = buffer.content.iter().map(|c| c.symbol()).collect();
+        assert!(bottom > top);
+        assert!(text.contains("END"));
+        assert!(text.contains("100%"));
+        assert!(scroll < u16::MAX);
+        terminal
+            .draw(|f| render_conversation(f, "short", "Conversation", &mut scroll))
+            .unwrap();
+        assert_eq!(scroll, 0);
+        assert!(
+            !terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .any(|c| c.symbol() == "█")
+        );
+    }
+}

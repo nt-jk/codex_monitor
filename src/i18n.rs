@@ -62,12 +62,12 @@ impl Language {
                 "Selection is locked while monitoring. Press Tab, then Space to edit selection.",
             ),
             Text::Keys => (
-                "[ ] 제외  [✓] 대상  |  Space 선택/해제  Enter 상세  Esc 접기\n↑/↓ 이동  f/ㄹ 기간  r/ㄱ 갱신  q/ㅂ 종료",
-                "[ ] excluded  [✓] monitored  |  Space select/deselect  Enter details  Esc fold\n↑/↓ move  f/ㄹ dates  r/ㄱ refresh  q/ㅂ quit",
+                "[ ] 제외  [✓] 대상  |  Space 선택/해제  Enter 상세  c/ㅊ 대화  Esc 접기\n↑/↓ 이동  f/ㄹ 기간  r/ㄱ 갱신  q/ㅂ 종료",
+                "[ ] excluded  [✓] monitored  |  Space select/deselect  Enter details  c conversation  Esc fold\n↑/↓ move  f/ㄹ dates  r/ㄱ refresh  q/ㅂ quit",
             ),
             Text::MonitorKeys => (
-                "Tab 대상 변경  Enter 상세  Esc 접기/돌아가기\n↑/↓ 이동  r/ㄱ 갱신  q/ㅂ 종료",
-                "Tab selection  Enter details  Esc fold/back\n↑/↓ move  r/ㄱ refresh  q/ㅂ quit",
+                "Tab 대상 변경  Enter 상세  c/ㅊ 대화  Esc 접기/돌아가기\n↑/↓ 이동  r/ㄱ 갱신  q/ㅂ 종료",
+                "Tab selection  Enter details  c conversation  Esc fold/back\n↑/↓ move  r/ㄱ refresh  q/ㅂ quit",
             ),
             Text::Autosave => (
                 "선택 변경 사항은 자동 저장됩니다.",

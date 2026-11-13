@@ -89,6 +89,10 @@ pub enum Status {
 pub struct Thread {
     // Thread는 대화/작업 ID로 식별하며 운영체제 스레드나 PID를 담는 구조체가 아닙니다.
     pub id: String,
+    #[serde(default, skip_serializing)]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing)]
+    pub reasoning_effort: Option<String>,
     pub created_at: i64,
     pub status: Status,
     #[serde(default)]

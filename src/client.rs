@@ -152,6 +152,7 @@ impl<S: Read + Write> Client<S> {
                 "initialize"
                     | "thread/loaded/list"
                     | "thread/read"
+                    | "thread/turns/list"
                     | "thread/list"
                     | "account/rateLimits/read"
             ),
@@ -318,6 +319,10 @@ impl<S: Read + Write> Client<S> {
     pub fn loaded_ids(&mut self) -> Result<Vec<String>> {
         self.pages("thread/loaded/list", json!({"limit":100}))
     }
+    /// 대화 한 페이지를 재개 없이 읽습니다. 본문은 로그에 기록하지 않습니다.
+    pub(crate) fn conversation(&mut self, id: &str, cursor: Option<&str>) -> Result<Value> {
+        self.request("thread/turns/list", json!({"threadId":id,"cursor":cursor,"limit":20,"sortDirection":"desc","itemsView":"full"}))
+    }
     /// thread/list를 DB-only·생성일 정렬·빈 modelProviders·페이지 크기 100으로 조회합니다.
     /// data의 Thread들을 반환하며 오류 시 파일 스캔/복구 방식으로 폴백하지 않습니다.
     /// DB-only는 요청 조건이며 서버 내부 파일 무변경을 이 함수만으로 입증하지는 않습니다.
@@ -360,6 +365,28 @@ impl<S: Read + Write> Client<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// 대화 페이지의 읽기 전용 인수와 cursor 전달, 오류 구분을 모의 서버로 확인합니다.
+    #[test]
+    fn conversation_page_uses_safe_request() {
+        let (mut client, worker) = mock(|mut ws| {
+            for cursor in [Value::Null, json!("older")] {
+                let req = receive(&mut ws);
+                assert_eq!(req["method"], "thread/turns/list");
+                assert_eq!(
+                    req["params"],
+                    json!({"threadId":"mock","cursor":cursor,"limit":20,"sortDirection":"desc","itemsView":"full"})
+                );
+                reply(
+                    &mut ws,
+                    req["id"].clone(),
+                    json!({"data":[],"nextCursor":null}),
+                );
+            }
+        });
+        client.conversation("mock", None).unwrap();
+        client.conversation("mock", Some("older")).unwrap();
+        worker.join().unwrap();
+    }
     use std::net::{TcpListener, TcpStream};
     /// 실제 데몬 대신 임의의 로컬 TCP 포트에 모의 WebSocket 서버와 테스트 클라이언트를 만듭니다.
     fn mock(

@@ -13,6 +13,7 @@
 //! 각 파일의 `//!`는 모듈 설명, 함수 앞 `///`는 문서 주석, `//`는 일반 주석입니다.
 
 pub mod client;
+mod history;
 pub mod i18n;
 pub mod logging;
 pub mod model;
