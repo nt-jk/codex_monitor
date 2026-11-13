@@ -1,4 +1,21 @@
-# 현재 구현 — 2026-11-12
+# 현재 구현 — 2026-11-13
+
+## 버전에 따른 조회 차단 제거
+
+- 사용자 요청으로 Client의 버전 허용 목록과 네 조회 경로(Loaded/Stored/Thread/주간 한도)의 버전 검사를 제거했다. 버전은 info/진단용 메타데이터로만 사용하며, 누락되거나 알려지지 않은 버전이어도 조회한다. 아래 버전 추가 기록은 이 정책 변경 전의 이력이다.
+- 기존 요청 메서드/필드·응답 검증·서버 오류 처리·소켓 상대 검증·변경 API 금지·DB-only 조건·저장 경로는 유지한다. 호환되지 않는 응답은 기존 오류로 표시하며 빈 성공으로 바꾸지 않는다. 버전 제거로 새 API 또는 파일 쓰기 부작용이 추가되지는 않는다.
+- 기존 버전 차단 시험을 교체하여 미래 버전(합성 99.0.0)과 버전 메타데이터 누락 모두에서 네 조회가 실제 모의 서버까지 전달되고 응답을 처리함을 검증했다. includeTurns:false, useStateDbOnly:true, excludeResetCreditDetails:true도 확인한다.
+- 실행 검증: `cargo test --locked` 46개 통과(별도 라이브 시험 1개 기본 ignored), `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked` 통과. 릴리스 EXE `info`는 실제 0.167.2를 수신하고, Loaded 2개와 Stored Today 3개를 정상 조회했다.
+- 미검증: 이번 수정 후 실제 TUI 화면/키 입력 및 미래 데몬의 실제 API 호환성. 데몬과 다른 CLI를 종료하거나 재시작하지 않았다.
+
+## 데몬 0.167.2 조회 차단 수정
+
+- 실제 `info`에서 0.167.2를 수신했고 기존 EXE의 loaded 조회가 Unsupported daemon version으로 거부되는 것을 재현했다. 세션/주간 조회 공통 버전 허용 목록에 0.167.2를 추가했다. 이후 사용자 요청으로 버전 차단을 제거했다(상단 기록 참고).
+- 공식 rust-v0.167.1/0.167.2의 remote.rs, windows_peer.rs, v2/thread.rs, agents_overview_view.rs, protocol/src/protocol.rs, thread_status.rs, v2/account.rs, v2/mod.rs, request_processors/account_processor.rs 9개 파일 SHA-256이 각각 동일했다. 다운로드는 gitignore 대상 target/source-check-01672 아래에만 두었다.
+- 요청 메서드·필드·응답 처리·예외·조회 주기·저장 정책 변경 없음. 새 API 또는 상태 변경/파일 쓰기 경로를 추가하지 않았다. Status는 기존 0.167.0 매핑을 유지한다.
+- `cargo test --locked` 46개 통과(라이브 시험 1개 기본 ignored), `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked` 통과. 기존 target/release EXE 빌드 성공.
+- 해당 EXE의 `info`, `list --scope loaded --json` 2개(active/idle 각 1), `list --scope stored --range today --json` DB-only 3개 정상 수신. `cargo test --locked tui::tests::real_readonly_context_snapshots -- --ignored --nocapture` 별도 통과: 실제 worker에서 Loaded 2개의 context=760000 및 최근 토큰 수신. target 아래 일회성 진단 프로그램으로 동일 Client의 account/rateLimits/read를 실행하여 주간 창 1개/잔여 82%를 수신했다(조회 시점 값).
+- 실제 사용자가 선택했던 두 ID의 조회와 최신 TUI 화면/키 조작은 이번 수정에서 미검증. 데몬/다른 CLI를 종료·재시작하지 않았다. 과거 Stored 0 vs Loaded 2의 원인 해결을 의미하지 않는다.
 
 ## Context 요약 및 모니터링 선택 잠금 표시
 
@@ -164,7 +181,7 @@ Codex 내부 파일을 직접 열거나 수정하는 코드는 없다. 서버 �
 
 ## 버전 근거
 
-상태 매핑은 기존 규칙대로 0.167.0을 기준으로 한다. 새 구현의 실제 `info` 응답에서는 **0.167.1**이 관측됐다. 공식 태그 `rust-v0.167.0`과 `rust-v0.167.1`의 아래 파일들을 내려받아 SHA-256이 각각 동일함을 확인한 후 두 버전을 허용했다. 그 외 버전은 `info`만 허용하고 목록 조회는 명시적으로 거부한다.
+상태 매핑은 기존 규칙대로 0.167.0을 기준으로 한다. 새 구현의 실제 `info` 응답에서는 **0.167.1**이 관측됐다. 공식 태그 `rust-v0.167.0`과 `rust-v0.167.1`의 아래 파일들을 내려받아 SHA-256이 각각 동일함을 확인한 후 두 버전을 허용했다. 이는 당시 정책이며, 2026-11-13 사용자 요청으로 버전 차단을 제거했다.
 
 - `codex-rs/app-server-client/src/remote.rs`
 - `codex-rs/uds/src/windows_peer.rs`

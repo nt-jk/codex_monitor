@@ -110,14 +110,6 @@ impl<S: Read + Write> Client<S> {
             .split_whitespace()
             .next()
     }
-    fn supported(&self) -> Result<()> {
-        ensure!(
-            matches!(self.version(), Some("0.167.0" | "0.167.1")),
-            "Unsupported daemon version {:?}; only 0.167.0/0.167.1 are source-verified. Use info to inspect metadata.",
-            self.version()
-        );
-        Ok(())
-    }
     fn request(&mut self, method: &str, params: Value) -> Result<Value> {
         let start = Instant::now();
         let id = self.next_id + 1;
@@ -251,7 +243,6 @@ impl<S: Read + Write> Client<S> {
         &self.token_usage
     }
     pub fn rate_limits(&mut self) -> Result<AccountRateLimits> {
-        self.supported()?;
         let response = self.request(
             "account/rateLimits/read",
             json!({"excludeResetCreditDetails":true}),
@@ -272,7 +263,6 @@ impl<S: Read + Write> Client<S> {
         result
     }
     fn read_thread_inner(&mut self, id: &str) -> Result<Thread> {
-        self.supported()?;
         let result = self.request("thread/read", json!({"threadId":id,"includeTurns":false}))?;
         let thread: Thread = serde_json::from_value(
             result
@@ -287,11 +277,9 @@ impl<S: Read + Write> Client<S> {
         Ok(thread)
     }
     pub fn loaded_ids(&mut self) -> Result<Vec<String>> {
-        self.supported()?;
         self.pages("thread/loaded/list", json!({"limit":100}))
     }
     pub fn stored(&mut self) -> Result<Vec<Thread>> {
-        self.supported()?;
         self.pages(
             "thread/list",
             json!({"limit":100,"useStateDbOnly":true,"sortKey":"created_at","modelProviders":[]}),
@@ -590,14 +578,42 @@ mod tests {
         worker.join().unwrap();
     }
     #[test]
-    fn supported_versions_are_explicit() {
-        let (mut client, worker) = mock(|_| {});
-        for version in ["0.167.0", "0.167.1"] {
-            client.metadata = json!({"userAgent":format!("codex-tui/{version} (Windows)")});
-            assert!(client.supported().is_ok());
+    fn reads_do_not_require_a_known_or_present_daemon_version() {
+        for metadata in [json!({"userAgent":"codex-tui/99.0.0"}), json!({})] {
+            let (mut client, worker) = mock(|mut ws| {
+                for method in [
+                    "thread/loaded/list",
+                    "thread/list",
+                    "thread/read",
+                    "account/rateLimits/read",
+                ] {
+                    let req = receive(&mut ws);
+                    assert_eq!(req["method"], method);
+                    let result = match method {
+                        "thread/read" => {
+                            assert_eq!(req["params"]["includeTurns"], false);
+                            json!({"thread":{"id":"mock-a","createdAt":0,"status":{"type":"idle"}}})
+                        }
+                        "account/rateLimits/read" => {
+                            assert_eq!(req["params"], json!({"excludeResetCreditDetails":true}));
+                            json!({"rateLimits":{}})
+                        }
+                        _ => {
+                            if method == "thread/list" {
+                                assert_eq!(req["params"]["useStateDbOnly"], true);
+                            }
+                            json!({"data":[],"nextCursor":null})
+                        }
+                    };
+                    reply(&mut ws, req["id"].clone(), result);
+                }
+            });
+            client.metadata = metadata;
+            assert!(client.loaded_ids().unwrap().is_empty());
+            assert!(client.stored().unwrap().is_empty());
+            assert_eq!(client.read_thread("mock-a").unwrap().label(), "Ready");
+            client.rate_limits().unwrap();
+            worker.join().unwrap();
         }
-        client.metadata = json!({"userAgent":"codex-tui/0.168.0"});
-        assert!(client.supported().is_err());
-        worker.join().unwrap();
     }
 }

@@ -5,6 +5,8 @@
 
 ## 1. 아키텍처 / 조회 경로
 
+2026-11-13: 사용자 요청으로 버전 허용 목록과 버전에 따른 조회 차단을 제거했다. 버전 정보가 없거나 알려지지 않은 버전이어도 기존 조회를 수행한다. 공식 rust-v0.167.1/0.167.2의 연결/상대 검증/Thread·계정 스키마/Status/토큰 정의/계정 처리 소스 9개가 SHA-256 기준 동일하다. [0.167.2 Thread 요청 정의](https://github.com/openai/codex/blob/rust-v0.167.2/codex-rs/app-server-protocol/src/protocol/v2/thread.rs), [계정 요청 정의](https://github.com/openai/codex/blob/rust-v0.167.2/codex-rs/app-server-protocol/src/protocol/v2/account.rs). 기존 메서드의 요청·응답 필드, 오류 처리, 읽기 부작용 경계는 그대로이며 Status 기준은 0.167.0을 유지한다. API 미지원·잘못된 응답·서버 오류는 기존 오류 처리로 표시하며 빈 성공으로 대체하지 않는다. 변경 API 차단 및 DB-only 조회 조건은 유지한다.
+
 ```text
 Rust TUI / Rust API layer
   └─ 기존 Windows 앱 서버 제어 소켓

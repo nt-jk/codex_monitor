@@ -53,7 +53,7 @@ cargo build --release --locked
 
 상태 열은 굵은 글씨와 색으로 구분합니다: Working 초록, Ready 청록, Needs input 노랑, Error 빨강, Inactive 회색, 조회 불가 밝은 빨강, 갱신 지연 밝은 자홍, 알 수 없는 상태 밝은 파랑. 제목과 상세 정보는 기본 글자색을 유지합니다. 실제 색감은 터미널 팔레트에 따라 달라질 수 있습니다.
 
-뷰어가 저장하는 파일은 모두 **실행 파일이 있는 폴더의 하위 폴더**에 둡니다. 선택 ID·별칭·기간 필터는 `data\selected-threads.json`, 진단 로그는 `logs\`에 저장합니다. 원자적 저장에 쓰는 임시 파일도 `data\` 안에만 생성합니다. AppData/사용자 프로필의 상태 폴더/시스템 임시 폴더로 우회하지 않으며 기존 AppData 파일을 자동으로 읽거나 이관·삭제하지 않습니다. 지원 버전은 공식 소스를 대조한 `0.167.0`, `0.167.1`입니다. 상세 구현·API 경계·실행 결과·미검증 항목은 [현재 구현 기록](docs/CURRENT_IMPLEMENTATION.md)을 참고하세요.
+뷰어가 저장하는 파일은 모두 **실행 파일이 있는 폴더의 하위 폴더**에 둡니다. 선택 ID·별칭·기간 필터는 `data\selected-threads.json`, 진단 로그는 `logs\`에 저장합니다. 원자적 저장에 쓰는 임시 파일도 `data\` 안에만 생성합니다. AppData/사용자 프로필의 상태 폴더/시스템 임시 폴더로 우회하지 않으며 기존 AppData 파일을 자동으로 읽거나 이관·삭제하지 않습니다. 데몬 버전 번호로 조회를 차단하지 않습니다. 조회 API의 응답과 오류를 검증하며 변경 API는 계속 금지합니다. 상세 구현·API 경계·실행 결과·미검증 항목은 [현재 구현 기록](docs/CURRENT_IMPLEMENTATION.md)을 참고하세요.
 
 ```text
 codex-session-probe.exe
@@ -168,6 +168,8 @@ Connected. No session list requested.
 - 자동 감지한 새 세션은 **선택 후보에만 추가**하고 모니터링 화면에는 자동 추가하지 않는다.
 
 ## 5. 참고할 공식 자료
+
+버그 추적과 재발 시 조사 절차는 [트러블슈팅 기록](docs/troubleshooting/README.md)을 참고하세요.
 
 - [Codex App Server 문서](https://learn.chatgpt.com/docs/app-server)
 - [OpenAI Codex Rust 저장소](https://github.com/openai/codex/tree/rust-v0.167.0/codex-rs)
