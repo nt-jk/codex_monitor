@@ -1,5 +1,44 @@
 # 현재 구현 — 2026-11-13
 
+## 2026-11-16 — Codex 앱·VSCode 전용 서버 외부 관측 조사
+
+### 후속 범위 확인 — VSCode·Codex 앱만 현재 TUI에 추가
+
+Claude와 원격 수집은 이번 범위에서 제외한다. 다음 세 수준을 구분해야 한다.
+
+1. **저장 이력을 후보 목록에 추가:** 기존 `Client::stored()`를 TUI 후보 조회에 연결하는 작은 확장으로 검토할 수 있다. 현재 TUI worker는 `loaded_ids()`와 명시적 선택만 조회한다. 실제 `.\target\release\codex-session-probe.exe list --scope stored --range today --json`은 성공했고 조회 시점 source 문자열 vscode 18개(active 1, idle 1, notLoaded 16)를 받았다. 이 중 어느 것이 실제 VSCode/앱 화면 세션인지는 대조하지 않았다. 두 제품이 같은 저장 영역을 쓰는지, 전체 이력 coverage도 미확인이다. 저장 목록 추가는 전용 서버의 실시간 상태 조회 해결과 다르다. `notLoaded`는 조회한 서버 기준으로 표시하고, 다른 서버에서 작업 중인 세션을 종료로 해석하지 않아야 한다.
+2. **등록 세션의 활동 수집:** [공식 플러그인 패키징 문서](https://developers.openai.com/plugins/build/plugins#bundled-mcp-servers-and-lifecycle-hooks)는 수동 설치 Codex desktop 플러그인의 lifecycle hooks 지원을 명시한다. 같은 문서만으로 VSCode 지원을 보장할 수는 없다. 설치 버전의 [공통 session 초기화 코드](https://github.com/openai/codex/blob/rust-v0.169.0-alpha.11.1/codex-rs/core/src/session/session.rs)는 plugins_manager와 disabled_plugin_ids를 사용해 build_hooks_config를 만들고 Hooks::new에 Thread ID를 전달한다. 이는 공통 실행 기반의 정적 근거이며 두 UI의 설치/신뢰/이벤트 수신 실측은 아니다. 후보 구조는 제품별 Hook → 작은 Rust 전달기 → 로컬 메모리 수집기 → 기존 TUI다. producer/source 바인딩으로 출처를 식별하고 source 문자열 vscode만으로 앱/확장을 분류하지 않는다. 등록하지 않은 idle/과거 세션까지 발견한다고 약속하지 않는다.
+3. **공식 현재 Status·대화·Context까지 동등 지원:** 소유 서버의 읽기 API 또는 동등한 완전 상태 관측 근거가 필요하다. 현재 stdio 전용 서버에는 기존 TUI의 외부 소켓 접속 경로가 확인되지 않았으며, Hook 몇 종류만으로 이를 대체할 수 없다. 따라서 2번이 성공해도 기존 모든 열의 동등 지원이 완료된 것은 아니다.
+
+VSCode manifest의 `chatgpt.cliExecutable`은 개발 전용이며 일부 확장 기능이 정상 작동하지 않을 수 있다는 설명이 있다. 사용자 실행 파일 교체나 stdio wrapper를 간단한 정식 해결책으로 제안하지 않는다. 이번 확인에서는 설치/설정 변경·Hook 활성화·서버 재시작·실행 코드 수정이 없다. 추가 실제 시험은 기존 Stored DB-only 읽기 조회 한 번이며 Cargo 테스트는 재실행하지 않았다.
+
+**결론:** 이 PC의 두 제품 서버는 stdio 연결로 실행된다. 현재 모니터가 사용하는 공용 제어 소켓에 연결하는 것만으로 두 서버의 전체 실시간 상태를 관찰할 수 있다고 보장할 수 없다. 별도 수집기·플러그인도 아직 검증된 해결책이 아니다.
+
+### 실제 관측 및 정적 확인
+
+- `Get-CimInstance Win32_Process`에서 공용 데몬 PID 28444(`app-server --listen unix:// ... --managed-daemon`), Codex 앱 서버 PID 20424, VSCode 확장 서버 PID 7228을 확인했다. PID는 이번 관측 식별용이며 Thread ID가 아니다. 두 전용 서버의 실행 인수에는 `--listen`이나 `proxy`가 없다.
+- 앱/확장 바이너리에 각각 `--version`만 실행한 결과 둘 다 `0.169.0-alpha.11.1`이었다. 확장 바이너리의 `app-server --help`는 기본 transport를 `stdio://`로 명시한다. 서버를 새로 실행한 것은 아니다.
+- 설치된 VSCode `out/extension.js`는 `app-server --analytics-default-enabled`를 `stdio:["pipe","pipe","pipe"]`로 spawn한다. Codex 앱 설치 패키지 `app.asar`의 `early-bootstrap-824-ffc2ffee98291049.js`도 같은 pipe 설정이다. 해당 앱 코드의 로컬 데몬 사용 분기는 `"win32" !== process.platform`을 요구하며 Windows에서는 stdio 분기로 간다. 설치 패키지는 읽기만 했고 AppData 사용자 상태·설정·로그는 열지 않았다.
+- 해당 세 PID 대상으로 `Get-NetTCPConnection -State Listen`을 조회한 결과 TCP listener 행은 없었다. 이 결과만으로 모든 IPC·원격 경로의 부재를 증명하지는 않는다.
+- `.\target\release\codex-session-probe.exe info` 및 `list --scope loaded --json`은 성공했다. 조회 시점 공용 데몬은 0.169.0, Loaded는 5개(source 문자열 vscode 2개, subAgent 3개)였다. 이 수는 전용 서버 coverage의 증거가 아니다. 이전 조회의 다른 건수와 섞지 않는다. `source:vscode`는 연결한 서버 소유권이나 실제 화면 출처를 입증하지 않는다.
+- 확장 바이너리의 `app-server proxy --help`는 실행 중 공용 제어 소켓으로 stdio를 전달하는 명령이다. 기존 stdio 전용 서버를 외부에 노출하는 기능이 아니다. proxy 자체는 실행하지 않았다.
+
+### 공식 구현 대조 및 API 경계
+
+- 설치 버전과 같은 [CLI 소스](https://github.com/openai/codex/blob/rust-v0.169.0-alpha.11.1/codex-rs/cli/src/main.rs)에서 일반 app-server는 선택한 transport로 서버를 실행하며, `proxy`는 별도 분기로 제어 소켓에 연결한다.
+- 같은 버전의 [서버 소스](https://github.com/openai/codex/blob/rust-v0.169.0-alpha.11.1/codex-rs/app-server/src/lib.rs)는 Stdio, UnixSocket, WebSocket 분기를 구분한다. Stdio 분기가 별도 로컬 listener를 함께 여는 구조는 확인하지 못했다. 기존 stdio pipe를 다른 reader가 가로채는 방식은 사용하지 않는다.
+- RPC 추가/변경은 없다. 기존 initialize/initialized, `thread/loaded/list {limit:100,cursor?}`의 data/nextCursor, `thread/read {threadId,includeTurns:false}`의 thread를 기존 Client로 조회했다. 오류를 빈 목록으로 바꾸거나 상태 변경 RPC를 호출하지 않았다. 기존 조회의 서버 내부 무변경을 이번 조사에서 새로 감사한 것은 아니다.
+
+### 수집기·플러그인에 대한 판단
+
+이전 1안/3안은 공용 데몬 API를 Codex 공식 Status의 기준으로 두고 Hook을 보조 활동으로 사용한다. 따라서 **그 설계 그대로는 공용 데몬에 로드되지 않은 앱/VSCode 세션의 정확한 Status 문제를 해결하지 못한다.** 공용 데몬 앞에 수집기만 추가해도 관측 범위가 늘지 않는다.
+
+앱/VSCode 각각에서 공식 플러그인 Hook이 로드되고 안정 Thread ID와 관측 이벤트를 전달할 수 있다면, 등록한 세션의 활동을 공통 수집기로 모으는 방식은 후보가 된다. 그러나 [Hooks 문서](https://learn.chatgpt.com/docs/hooks)만으로 현재 두 surface의 패키지 로드·신뢰·이벤트 수신을 입증하지 못한다. Hook의 일부 활동으로 Ready/Working/Needs input을 확정하지 않는다. 무이벤트 idle 세션 발견, 이미 실행 중인 세션 적용, 입력/승인 대기 해제, 이벤트 유실 후 복구도 미검증이다. 먼저 양쪽 surface별 지원 검증이 필요하다.
+
+### 검증 범위와 미실시
+
+프로세스·TCP 목록, 설치 코드, 공식 소스, version/help 및 기존 읽기 전용 CLI 조회만 수행했다. 보조 Python socket 상대 PID 확인은 이 환경의 `socket.AF_UNIX` 미제공으로 실행되지 않았다. 커널 peer PID를 별도 확인했다고 주장하지 않는다. 서버 재시작/종료·제품 설정 쓰기·DB/rollout 직접 접근·플러그인 설치·Hook 시험·원격 접속은 하지 않았다. 실행 코드는 변경하지 않아 Cargo 회귀 시험은 재실행하지 않았다. 조사용 공식 소스 복사본은 기존 gitignore 대상 `target/server-access-research/`에만 뒀다. 과거 Stored 0 vs Loaded 2는 여전히 미해결이다.
+
 ## 2026-11-16 — 그룹 사용 조건 10분 추적
 
 사용자가 그룹 보기를 켰다고 알린 실행본을 14:46:42~14:56:43 KST, 601.06초 동안 추적했다. 대상은 `D:\GIT_HUB\codex-session-probe.exe --debug-logs`(PID 2108)이며 시작 로그의 버전은 **0.3.1**이다. SHA-256은 `5585452044285a1296ae66ea339f671cf362b2b837208e342349dfaa65f6629f`로 0.4.0 배포 EXE와 다르다. 이 결과를 0.4.0 배포본의 검증으로 해석하지 않는다.
