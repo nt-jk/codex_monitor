@@ -38,6 +38,28 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod help;
+
+/// Preserve the focused session across metadata refreshes that insert/reorder list rows.
+/// Only in-memory table selection changes; checked targets and expanded IDs stay untouched.
+fn restore_session_focus(
+    state: &mut TableState,
+    anchor: &mut Option<String>,
+    rows: &[crate::tree::TreeRow],
+    threads: &BTreeMap<String, Thread>,
+) {
+    let index = if rows.is_empty() {
+        None
+    } else {
+        anchor
+            .as_deref()
+            .and_then(|id| crate::tree::focus_index(rows, id, threads))
+            .or_else(|| Some(state.selected().unwrap_or(0).min(rows.len() - 1)))
+    };
+    state.select(index);
+    *anchor = index.map(|i| rows[i].id.clone());
+}
+
 /// UI가 세션 조회 worker에 보내는 명령입니다. candidates=false이면 후보 목록을 조회하지 않습니다.
 struct Query {
     candidates: bool,
@@ -115,6 +137,37 @@ fn render_conversation(frame: &mut ratatui::Frame, body: &str, title: &str, scro
             &mut state,
         );
     }
+}
+
+/// 도움말은 메모리의 표시/스크롤만 바꾸며 아래 화면의 키 입력은 소비합니다.
+/// Ctrl+C는 공통 종료 처리로 넘기며 도움말을 열거나 닫아도 조회/저장을 요청하지 않습니다.
+fn handle_help_key(key: KeyEvent, help: &mut Option<u16>, page: usize) -> bool {
+    if key.kind != KeyEventKind::Press {
+        return true;
+    }
+    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        return false;
+    }
+    if key.code == KeyCode::Char('?') {
+        *help = if help.is_some() { None } else { Some(0) };
+        return true;
+    }
+    if let Some(scroll) = help.as_mut() {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q' | 'ㅂ') => *help = None,
+            KeyCode::Home => *scroll = 0,
+            KeyCode::End => *scroll = u16::MAX,
+            KeyCode::Down => *scroll = scroll.saturating_add(1),
+            KeyCode::Up => *scroll = scroll.saturating_sub(1),
+            KeyCode::PageDown => {
+                *scroll = scroll.saturating_add(page.min(u16::MAX as usize) as u16)
+            }
+            KeyCode::PageUp => *scroll = scroll.saturating_sub(page.min(u16::MAX as usize) as u16),
+            _ => {}
+        }
+        return true;
+    }
+    false
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -430,12 +483,12 @@ fn model_badge(thread: Option<&Thread>, available: bool) -> Line<'static> {
 
 /// 한 세션의 요약과 선택적 상세를 하나의 Table 행으로 만듭니다.
 /// 상세가 여러 줄이어도 방향키 선택은 세션 단위이며 회색 포커스 배경은 요약 줄에만 적용합니다.
-fn session_row(
+fn session_row_lines(
     session: SessionDisplay<'_>,
     width: usize,
     lang: Language,
     style: Style,
-) -> Row<'static> {
+) -> Vec<Line<'static>> {
     let mut summary = summary_line(
         selection_marker(session.selected, session.editable),
         session.status,
@@ -472,6 +525,13 @@ fn session_row(
     } else {
         Style::default()
     })];
+    // Reserve the detail rail only; keep the summary's Context/time columns unchanged.
+    let row_width = width;
+    let width = if session.expanded && session.detail_scroll.is_some() {
+        width.saturating_sub(2)
+    } else {
+        width
+    };
     if let Some(activity) = session.activity {
         if !activity.summaries.is_empty() {
             let width = width.saturating_sub(3);
@@ -635,43 +695,158 @@ fn session_row(
             }
         }
     }
-    // Oversized table rows are otherwise skipped entirely by ratatui. Keep the summary
-    // visible and scroll the detail body within the available table height.
-    if session.expanded && lines.len() > session.height_limit {
-        let limit = session.height_limit.max(1);
-        if limit < 3 {
-            lines.truncate(limit);
-        } else {
-            let body = limit - 2;
-            let total = lines.len() - 1;
-            let offset = session
-                .detail_scroll
-                .map_or(0, |s| s.get())
-                .min(total.saturating_sub(body));
-            if let Some(scroll) = session.detail_scroll {
-                scroll.set(offset);
-            }
-            let mut visible = vec![lines[0].clone()];
-            visible.extend(lines.into_iter().skip(1 + offset).take(body));
-            visible.push(Line::styled(
-                fit(
-                    &format!(
-                        "PgUp/PgDn · {}–{}/{}",
-                        offset + 1,
-                        (offset + body).min(total),
-                        total
-                    ),
-                    width,
-                ),
-                Style::default().fg(Color::Gray),
-            ));
-            lines = visible;
-        }
-    } else if let Some(scroll) = session.detail_scroll {
-        scroll.set(0);
+    if session.expanded && (session.detail_scroll.is_some() || lines.len() > session.height_limit) {
+        lines = detail_viewport(
+            lines,
+            row_width,
+            session.height_limit,
+            session.detail_scroll,
+            lang,
+        );
     }
+    lines
+}
+
+#[cfg(test)]
+fn session_row(
+    session: SessionDisplay<'_>,
+    width: usize,
+    lang: Language,
+    style: Style,
+) -> Row<'static> {
+    row_from_lines(session_row_lines(session, width, lang, style))
+}
+
+fn row_from_lines(lines: Vec<Line<'static>>) -> Row<'static> {
     let height = lines.len().min(u16::MAX as usize) as u16;
     Row::new([Cell::from(UiText::from(lines))]).height(height)
+}
+
+/// Leave space for up to two neighboring sessions (including their activity preview).
+fn detail_height_budget(available: usize, count: usize) -> usize {
+    let context = count
+        .saturating_sub(1)
+        .min(2)
+        .saturating_mul(2)
+        .min(available / 2);
+    available.saturating_sub(context).max(1)
+}
+
+/// Ratatui keeps its old offset after a tall row shrinks. Backfill unused space without
+/// hiding the focused row. Only table offset changes, never checked target IDs.
+fn backfill_table_offset(state: &mut TableState, heights: &[usize], available: usize) {
+    if heights.is_empty() {
+        *state.offset_mut() = 0;
+        return;
+    }
+    let mut start = state.offset().min(heights.len() - 1);
+    let selected = state.selected().unwrap_or(start);
+    let mut used = 0;
+    let mut end = start;
+    while end < heights.len() && used + heights[end] <= available {
+        used += heights[end];
+        end += 1;
+    }
+    if selected >= start && selected < end {
+        while start > 0 && used + heights[start - 1] <= available {
+            start -= 1;
+            used += heights[start];
+        }
+    }
+    *state.offset_mut() = start;
+}
+
+fn visible_session_count(heights: &[usize], offset: usize, available: usize) -> usize {
+    let mut used = 0;
+    heights
+        .iter()
+        .skip(offset)
+        .take_while(|height| {
+            used += **height;
+            used <= available
+        })
+        .count()
+        .max(1)
+}
+
+/// Keep the summary pinned while scrolling already-wrapped detail lines inside one table row.
+/// The rail and line counts describe only the supplied display data, not API completeness.
+/// No queries or writes: only the provided scroll offset is clamped to the current viewport.
+fn detail_viewport(
+    mut lines: Vec<Line<'static>>,
+    width: usize,
+    height_limit: usize,
+    scroll: Option<&std::cell::Cell<usize>>,
+    lang: Language,
+) -> Vec<Line<'static>> {
+    let limit = height_limit.max(1);
+    let total = lines.len().saturating_sub(1);
+    if limit < 3 {
+        lines.truncate(1);
+        if limit == 2 {
+            lines.push(Line::styled(
+                fit(lang.text(Text::MoreDetailSpace), width),
+                Style::default().fg(Color::Yellow),
+            ));
+        }
+        if let Some(scroll) = scroll {
+            scroll.set(0);
+        }
+        return lines;
+    }
+    let visible = total.min(limit - 2);
+    let maximum = total.saturating_sub(visible);
+    let offset = scroll.map_or(0, |value| value.get()).min(maximum);
+    if let Some(scroll) = scroll {
+        scroll.set(offset);
+    }
+    let percent = (offset * 100).checked_div(maximum).unwrap_or(100);
+    let mut source = lines.into_iter();
+    let mut result = vec![source.next().unwrap_or_default()];
+    let mut body: Vec<_> = source.skip(offset).take(visible).collect();
+    if scroll.is_some() && width >= 2 && visible > 0 {
+        // Render the standard widget into a one-column buffer, then attach it to the row.
+        // Keeping it inside the row makes the rail follow table scrolling and tree placement.
+        let rail_area = ratatui::layout::Rect::new(0, 0, 1, visible.min(u16::MAX as usize) as u16);
+        let mut rail = ratatui::buffer::Buffer::empty(rail_area);
+        let mut state = ScrollbarState::new(maximum + 1)
+            .position(offset)
+            .viewport_content_length(visible);
+        ratatui::widgets::StatefulWidget::render(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .thumb_symbol("█")
+                .track_symbol(Some("│"))
+                .thumb_style(Style::default().fg(Color::Cyan))
+                .track_style(Style::default().fg(Color::DarkGray)),
+            rail_area,
+            &mut rail,
+            &mut state,
+        );
+        for (line, cell) in body.iter_mut().zip(rail.content.iter()) {
+            line.spans.push(Span::raw(
+                " ".repeat(width.saturating_sub(1 + line.width())),
+            ));
+            line.spans
+                .push(Span::styled(cell.symbol().to_owned(), cell.style()));
+        }
+    }
+    result.extend(body);
+    let caption = if maximum == 0 {
+        format!("{} · {total}/{total} · 100%", lang.text(Text::AllDetails))
+    } else {
+        format!(
+            "PgUp/PgDn · {}–{}/{total} · {percent}%",
+            offset + 1,
+            offset + visible
+        )
+    };
+    result.push(Line::styled(
+        fit(&caption, width),
+        Style::default().fg(Color::Gray),
+    ));
+    result
 }
 
 /// 남은 비율을 지정한 칸 수의 막대로 바꿉니다. 100을 넘는 비율은 100으로 제한합니다.
@@ -1026,14 +1201,17 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut monitor = false;
     let mut collapsed = HashSet::new();
     let mut grouped = false;
+    let mut help = None;
     let mut table_state = TableState::default().with_selected(Some(0));
+    let mut focus_anchor: Option<String> = None;
     let mut busy = false;
     let mut next_refresh = Instant::now();
     let mut connection_error = None;
-    let mut save_error = None;
+    let mut save_error: Option<String> = None;
     let mut notice = None;
     let mut expanded: Option<String> = None;
     let detail_scroll = std::cell::Cell::new(0usize);
+    let page_step = std::cell::Cell::new(1usize);
     let mut token_usage = BTreeMap::new();
     let mut quota = None;
     let mut quota_busy = false;
@@ -1141,11 +1319,14 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
         activity.tick(&tree_ids);
         let tree_rows = crate::tree::display_rows(&tree_ids, &threads, &collapsed, grouped);
         let count = tree_rows.len();
-        if count == 0 {
-            table_state.select(None);
-        } else {
-            table_state.select(Some(table_state.selected().unwrap_or(0).min(count - 1)));
+        if expanded
+            .as_deref()
+            .is_some_and(|id| !tree_rows.iter().any(|row| row.id == id && !row.reference))
+        {
+            expanded = None;
+            detail_scroll.set(0);
         }
+        restore_session_focus(&mut table_state, &mut focus_anchor, &tree_rows, &threads);
         let outside = selection
             .selected_threads
             .iter()
@@ -1159,6 +1340,11 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             .map(|row| row.id.clone());
         // 4. 현재 메모리 상태로 화면을 그립니다. 이 클로저 안에서 데몬 조회를 하지 않습니다.
         terminal.draw(|frame| {
+            if let Some(scroll) = help.as_mut() {
+                page_step.set(help::page_height(frame.area().height));
+                help::render(frame, lang, &activity.coverage(&tree_ids, lang), scroll);
+                return;
+            }
             if let Some(view) = &mut history {
                 // 대화 화면을 그리더라도 위에서 실행한 세션/계정 조회 예약과 결과 처리는 계속됩니다.
                 // 아래 return은 draw 클로저만 끝내며, 바깥 UI 루프나 Codex 작업을 끝내지 않습니다.
@@ -1168,7 +1354,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 } else {
                     "Conversation · persisted messages"
                 };
-                let notice = lang.text(Text::ConversationKeys);
+                let notice = lang.text(Text::HelpHint);
                 let mut body = format!(
                     "{notice}\nThread: {} · Page {}\n",
                     clean(&view.id),
@@ -1197,6 +1383,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     }
                     body.push_str(&page.messages.join("\n"));
                 }
+                page_step.set(frame.area().height.saturating_sub(2).max(1) as usize);
                 render_conversation(frame, &body, title, &mut view.scroll);
                 return;
             }
@@ -1216,18 +1403,36 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 })
                 .collect();
             let max_quota_lines = (frame.area().height as usize)
-                .saturating_sub(11 + heading_lines.len())
+                .saturating_sub(6 + heading_lines.len())
                 .max(1);
             if quota_lines.len() > max_quota_lines {
                 quota_lines.truncate(max_quota_lines - 1);
                 quota_lines.push(Line::raw(lang.text(Text::MoreUsage)));
+            }
+            let mut footer = vec![Line::raw(lang.text(Text::HelpHint))];
+            if let Some(error) = &save_error {
+                footer.push(Line::styled(error.clone(), Style::default().fg(Color::Red)));
+            } else if let Some(message) = notice {
+                footer.push(Line::styled(
+                    lang.text(message),
+                    Style::default().fg(Color::Yellow),
+                ));
+            }
+            if let Some(error) = &connection_error {
+                footer.push(Line::styled(clean(error), Style::default().fg(Color::Red)));
+            }
+            if let Some(error) = logging::error() {
+                footer.push(Line::styled(
+                    clean(&lang.log_error(&error)),
+                    Style::default().fg(Color::Red),
+                ));
             }
             let areas = Layout::vertical([
                 Constraint::Length(
                     (2 + heading_lines.len() + quota_lines.len()).min(u16::MAX as usize) as u16,
                 ),
                 Constraint::Min(2),
-                Constraint::Length(6),
+                Constraint::Length(footer.len().min(u16::MAX as usize) as u16),
             ])
             .split(frame.area());
             heading_lines.extend(quota_lines);
@@ -1237,131 +1442,142 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 areas[0],
             );
             let row_width = areas[1].width.saturating_sub(2) as usize;
-            let rows = tree_rows.iter().map(|row| {
-                let id = row.id.as_str();
-                let thread = threads.get(id);
-                let title = if monitor {
-                    selection
-                        .selected_threads
-                        .iter()
-                        .find(|s| s.thread_id == id)
-                        .map(|s| s.title(thread))
-                } else {
-                    None
-                }
-                .unwrap_or_else(|| thread.map(Thread::title).unwrap_or_else(|| id.into()));
-                let title = tree_title(row, thread, &title, &collapsed, lang);
-                if row.reference {
-                    let label = if lang == Language::Kor {
-                        "부모 참고 · 선택 대상 아님"
+            let list_height = areas[1].height.saturating_sub(3) as usize;
+            let mut row_heights = Vec::new();
+            let rows: Vec<_> = tree_rows
+                .iter()
+                .map(|row| {
+                    let id = row.id.as_str();
+                    let thread = threads.get(id);
+                    let title = if monitor {
+                        selection
+                            .selected_threads
+                            .iter()
+                            .find(|s| s.thread_id == id)
+                            .map(|s| s.title(thread))
                     } else {
-                        "Parent reference · not a target"
-                    };
-                    let unavailable = observations.get(id).is_some_and(|o| o.error.is_some())
-                        || connection_error.is_some();
-                    let note = if unavailable {
-                        if lang == Language::Kor {
-                            " · 조회 불가"
+                        None
+                    }
+                    .unwrap_or_else(|| thread.map(Thread::title).unwrap_or_else(|| id.into()));
+                    let title = tree_title(row, thread, &title, &collapsed, lang);
+                    if row.reference {
+                        let label = if lang == Language::Kor {
+                            "부모 참고 · 선택 대상 아님"
                         } else {
-                            " · unavailable"
-                        }
+                            "Parent reference · not a target"
+                        };
+                        let unavailable = observations.get(id).is_some_and(|o| o.error.is_some())
+                            || connection_error.is_some();
+                        let note = if unavailable {
+                            if lang == Language::Kor {
+                                " · 조회 불가"
+                            } else {
+                                " · unavailable"
+                            }
+                        } else {
+                            ""
+                        };
+                        row_heights.push(1);
+                        return Row::new([Cell::from(Line::raw(fit(
+                            &format!("                 {} [{label}{note}]", clean(&title)),
+                            row_width,
+                        )))])
+                        .style(Style::default().fg(Color::Gray).bg(
+                            if focused_row.is_some_and(|r| r.id == row.id) {
+                                Color::DarkGray
+                            } else {
+                                Color::Reset
+                            },
+                        ));
+                    }
+                    let observation = observations.get(id);
+                    let stale = observation
+                        .and_then(|o| o.checked)
+                        .is_none_or(|time| (now - time).num_seconds() > 15);
+                    let error = connection_error
+                        .as_deref()
+                        .or_else(|| observation.and_then(|o| o.error.as_deref()));
+                    // 조회 오류/15초 초과 지연을 원래 Status보다 먼저 표시해 과거 상태로 오해하지 않게 합니다.
+                    let status = if error.is_some() {
+                        "Unavailable"
+                    } else if stale {
+                        "Stale"
                     } else {
-                        ""
+                        thread.map(|t| t.label()).unwrap_or("Unavailable")
                     };
-                    return Row::new([Cell::from(Line::raw(fit(
-                        &format!("                 {} [{label}{note}]", clean(&title)),
+                    let checked = observation
+                        .and_then(|o| o.checked)
+                        .map(|d| d.with_timezone(&seoul()).format("%H:%M:%S").to_string())
+                        .unwrap_or_else(|| lang.text(Text::Never).into());
+                    let mut detail = error.map(clean).unwrap_or_else(|| {
+                        thread
+                            .map(|t| format!("{} {}", lang.waiting(t), clean(&t.cwd)))
+                            .unwrap_or_default()
+                    });
+                    let settings = if expanded.as_deref() == Some(id) {
+                        let ko = lang == Language::Kor;
+                        let label = if ko {
+                            "세션 설정 (요청별 실행 정보 아님)"
+                        } else {
+                            "Session settings (not per-request telemetry)"
+                        };
+                        detail = format!("{detail} | {label}");
+                        Some(session_settings(thread, error.is_none() && !stale, lang))
+                    } else {
+                        None
+                    };
+                    let style = match status {
+                        "Working" => Style::default().fg(Color::Green),
+                        "Ready" => Style::default().fg(Color::Cyan),
+                        "Needs input" => Style::default().fg(Color::Yellow),
+                        "Error" => Style::default().fg(Color::Red),
+                        "Inactive" => Style::default().fg(Color::Gray),
+                        "Unavailable" => Style::default().fg(Color::LightRed),
+                        "Stale" => Style::default().fg(Color::LightMagenta),
+                        _ => Style::default().fg(Color::LightBlue),
+                    }
+                    .add_modifier(Modifier::BOLD);
+                    let extra = activity.view(id, thread, error.is_none() && !stale, lang);
+                    let mut lines = session_row_lines(
+                        SessionDisplay {
+                            id,
+                            title: &title,
+                            model_badge: Some(model_badge(thread, error.is_none() && !stale)),
+                            activity: Some(&extra),
+                            detail_scroll: (expanded.as_deref() == Some(id))
+                                .then_some(&detail_scroll),
+                            height_limit: detail_height_budget(list_height, count),
+                            dimmed: thread
+                                .and_then(Thread::parent_id)
+                                .is_some_and(|parent| !tree_ids.iter().any(|id| id == parent)),
+                            status: match status {
+                                "Unavailable" => lang.text(Text::Unavailable),
+                                "Stale" => lang.text(Text::Stale),
+                                _ => status,
+                            },
+                            checked: &checked,
+                            detail: &detail,
+                            settings,
+                            selected: selection.has(id),
+                            focused: focused_id.as_deref() == Some(id),
+                            editable: !monitor,
+                            expanded: expanded.as_deref() == Some(id),
+                            token_usage: if error.is_none() && !stale {
+                                token_usage.get(id)
+                            } else {
+                                None
+                            },
+                        },
                         row_width,
-                    )))])
-                    .style(Style::default().fg(Color::Gray).bg(
-                        if focused_row.is_some_and(|r| r.id == row.id) {
-                            Color::DarkGray
-                        } else {
-                            Color::Reset
-                        },
-                    ));
-                }
-                let observation = observations.get(id);
-                let stale = observation
-                    .and_then(|o| o.checked)
-                    .is_none_or(|time| (now - time).num_seconds() > 15);
-                let error = connection_error
-                    .as_deref()
-                    .or_else(|| observation.and_then(|o| o.error.as_deref()));
-                // 조회 오류/15초 초과 지연을 원래 Status보다 먼저 표시해 과거 상태로 오해하지 않게 합니다.
-                let status = if error.is_some() {
-                    "Unavailable"
-                } else if stale {
-                    "Stale"
-                } else {
-                    thread.map(|t| t.label()).unwrap_or("Unavailable")
-                };
-                let checked = observation
-                    .and_then(|o| o.checked)
-                    .map(|d| d.with_timezone(&seoul()).format("%H:%M:%S").to_string())
-                    .unwrap_or_else(|| lang.text(Text::Never).into());
-                let mut detail = error.map(clean).unwrap_or_else(|| {
-                    thread
-                        .map(|t| format!("{} {}", lang.waiting(t), clean(&t.cwd)))
-                        .unwrap_or_default()
-                });
-                let settings = if expanded.as_deref() == Some(id) {
-                    let ko = lang == Language::Kor;
-                    let label = if ko {
-                        "세션 설정 (요청별 실행 정보 아님)"
-                    } else {
-                        "Session settings (not per-request telemetry)"
-                    };
-                    detail = format!("{detail} | {label}");
-                    Some(session_settings(thread, error.is_none() && !stale, lang))
-                } else {
-                    None
-                };
-                let style = match status {
-                    "Working" => Style::default().fg(Color::Green),
-                    "Ready" => Style::default().fg(Color::Cyan),
-                    "Needs input" => Style::default().fg(Color::Yellow),
-                    "Error" => Style::default().fg(Color::Red),
-                    "Inactive" => Style::default().fg(Color::Gray),
-                    "Unavailable" => Style::default().fg(Color::LightRed),
-                    "Stale" => Style::default().fg(Color::LightMagenta),
-                    _ => Style::default().fg(Color::LightBlue),
-                }
-                .add_modifier(Modifier::BOLD);
-                let extra = activity.view(id, thread, error.is_none() && !stale, lang);
-                session_row(
-                    SessionDisplay {
-                        id,
-                        title: &title,
-                        model_badge: Some(model_badge(thread, error.is_none() && !stale)),
-                        activity: Some(&extra),
-                        detail_scroll: (expanded.as_deref() == Some(id)).then_some(&detail_scroll),
-                        height_limit: areas[1].height.saturating_sub(3) as usize,
-                        dimmed: thread
-                            .and_then(Thread::parent_id)
-                            .is_some_and(|parent| !tree_ids.iter().any(|id| id == parent)),
-                        status: match status {
-                            "Unavailable" => lang.text(Text::Unavailable),
-                            "Stale" => lang.text(Text::Stale),
-                            _ => status,
-                        },
-                        checked: &checked,
-                        detail: &detail,
-                        settings,
-                        selected: selection.has(id),
-                        focused: focused_id.as_deref() == Some(id),
-                        editable: !monitor,
-                        expanded: expanded.as_deref() == Some(id),
-                        token_usage: if error.is_none() && !stale {
-                            token_usage.get(id)
-                        } else {
-                            None
-                        },
-                    },
-                    row_width,
-                    lang,
-                    style,
-                )
-            });
+                        lang,
+                        style,
+                    );
+                    lines.truncate(list_height.max(1));
+                    row_heights.push(lines.len());
+                    row_from_lines(lines)
+                })
+                .collect();
+            backfill_table_offset(&mut table_state, &row_heights, list_height);
             let table = Table::new(rows, [Constraint::Min(0)])
                 .header(
                     Row::new([Cell::from(summary_line(
@@ -1407,53 +1623,44 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         })),
                 );
             frame.render_stateful_widget(table, areas[1], &mut table_state);
-            let mut footer: Vec<Line<'static>> = lang
-                .text(if monitor {
-                    Text::MonitorKeys
-                } else {
-                    Text::Keys
-                })
-                .lines()
-                .map(|line| Line::raw(line.to_owned()))
-                .collect();
-            footer.push(Line::styled(
-                save_error
-                    .as_deref()
-                    .unwrap_or_else(|| {
-                        lang.text(notice.unwrap_or(if monitor {
-                            Text::SelectionLocked
-                        } else {
-                            Text::Autosave
-                        }))
-                    })
-                    .to_owned(),
-                if save_error.is_some() {
-                    Style::default().fg(Color::Red)
-                } else if notice.is_some() {
-                    Style::default().fg(Color::Yellow)
-                } else if monitor {
-                    Style::default().fg(Color::Gray)
-                } else {
-                    Style::default()
-                },
-            ));
-            footer.push(Line::raw(activity.coverage(&tree_ids, lang)));
-            footer.push(Line::raw(clean(
-                connection_error
-                    .as_deref()
-                    .unwrap_or(lang.text(Text::Polling)),
-            )));
-            footer.push(Line::raw(clean(
-                &logging::error()
-                    .map(|e| lang.log_error(&e))
-                    .unwrap_or_else(|| lang.text(Text::Logs).into()),
-            )));
+            let visible = visible_session_count(&row_heights, table_state.offset(), list_height);
+            page_step.set(if expanded.is_some() {
+                detail_height_budget(list_height, count)
+                    .saturating_sub(2)
+                    .max(1)
+            } else {
+                visible
+            });
+            if count > visible && areas[1].height > 3 {
+                let rail = ratatui::layout::Rect::new(
+                    areas[1].right().saturating_sub(1),
+                    areas[1].y + 2,
+                    1,
+                    areas[1].height.saturating_sub(3),
+                );
+                let mut state = ScrollbarState::new(count.saturating_sub(visible) + 1)
+                    .position(table_state.offset())
+                    .viewport_content_length(visible);
+                frame.render_stateful_widget(
+                    Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                        .begin_symbol(Some("▲"))
+                        .end_symbol(Some("▼"))
+                        .thumb_symbol("█")
+                        .track_symbol(Some("│"))
+                        .style(Style::default().fg(Color::Cyan)),
+                    rail,
+                    &mut state,
+                );
+            }
             frame.render_widget(Paragraph::new(footer), areas[2]);
         })?;
         // 5. 키 입력을 최대 100ms 기다립니다. 주기 조회와 렌더링은 다음 루프에서 계속됩니다.
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
         {
+            if handle_help_key(key, &mut help, page_step.get()) {
+                continue;
+            }
             // 모든 화면에서 같은 순서로 닫기/종료를 처리해 하위 보기가 앱을 바로 끝내지 않게 합니다.
             match handle_close_key(key, &mut history, &mut expanded) {
                 CloseAction::Quit => break,
@@ -1463,6 +1670,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     monitor = false;
                     notice = None;
                     table_state.select(Some(0));
+                    focus_anchor = None;
                     next_refresh = Instant::now();
                     continue;
                 }
@@ -1474,10 +1682,20 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 match key.code {
                     // 방향키/PgUp/PgDn은 받은 페이지 안의 표시 줄만 이동하며 네트워크 요청은 하지 않습니다.
                     // saturating_add/sub는 u16의 범위를 넘거나 0 아래로 내려가도 값이 순환하지 않게 합니다.
+                    KeyCode::Home => view.scroll = 0,
+                    KeyCode::End => view.scroll = u16::MAX,
                     KeyCode::Down => view.scroll = view.scroll.saturating_add(1),
                     KeyCode::Up => view.scroll = view.scroll.saturating_sub(1),
-                    KeyCode::PageDown => view.scroll = view.scroll.saturating_add(10),
-                    KeyCode::PageUp => view.scroll = view.scroll.saturating_sub(10),
+                    KeyCode::PageDown => {
+                        view.scroll = view
+                            .scroll
+                            .saturating_add(page_step.get().min(u16::MAX as usize) as u16)
+                    }
+                    KeyCode::PageUp => {
+                        view.scroll = view
+                            .scroll
+                            .saturating_sub(page_step.get().min(u16::MAX as usize) as u16)
+                    }
                     KeyCode::Char('r' | 'ㄱ') if !view.busy => {
                         // cursor=None인 첫 페이지가 최신 20턴입니다. r은 과거 페이지 방문 기록도 초기화합니다.
                         view.cursors = vec![None];
@@ -1524,11 +1742,16 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 }
                 KeyCode::Down if count > 0 => {
                     detail_scroll.set(0);
-                    table_state.select(Some((table_state.selected().unwrap_or(0) + 1) % count))
+                    let index = (table_state.selected().unwrap_or(0) + 1) % count;
+                    table_state.select(Some(index));
+                    focus_anchor = Some(tree_rows[index].id.clone());
                 }
-                KeyCode::Up if count > 0 => table_state.select(Some(
-                    (table_state.selected().unwrap_or(0) + count - 1) % count,
-                )),
+                KeyCode::Up if count > 0 => {
+                    detail_scroll.set(0);
+                    let index = (table_state.selected().unwrap_or(0) + count - 1) % count;
+                    table_state.select(Some(index));
+                    focus_anchor = Some(tree_rows[index].id.clone());
+                }
                 KeyCode::Char('g' | 'ㅎ') => {
                     grouped = !grouped;
                     let rows = crate::tree::display_rows(&tree_ids, &threads, &collapsed, grouped);
@@ -1536,22 +1759,38 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         .and_then(|row| crate::tree::focus_index(&rows, &row.id, &threads))
                         .or_else(|| (!rows.is_empty()).then_some(0));
                     table_state.select(index);
+                    focus_anchor = index.map(|i| rows[i].id.clone());
                 }
                 KeyCode::Left | KeyCode::Right if grouped => {
                     if let Some(index) = table_state.selected() {
-                        table_state.select(Some(crate::tree::navigate(
+                        let index = crate::tree::navigate(
                             &tree_rows,
                             index,
                             key.code == KeyCode::Right,
                             &mut collapsed,
-                        )));
+                        );
+                        table_state.select(Some(index));
+                        focus_anchor = tree_rows.get(index).map(|row| row.id.clone());
                     }
                 }
                 KeyCode::PageDown if expanded.is_some() => {
-                    detail_scroll.set(detail_scroll.get().saturating_add(5));
+                    detail_scroll.set(detail_scroll.get().saturating_add(page_step.get()));
                 }
                 KeyCode::PageUp if expanded.is_some() => {
-                    detail_scroll.set(detail_scroll.get().saturating_sub(5));
+                    detail_scroll.set(detail_scroll.get().saturating_sub(page_step.get()));
+                }
+                KeyCode::Home if expanded.is_some() => detail_scroll.set(0),
+                KeyCode::End if expanded.is_some() => detail_scroll.set(usize::MAX),
+                KeyCode::PageDown | KeyCode::PageUp | KeyCode::Home | KeyCode::End if count > 0 => {
+                    let current = table_state.selected().unwrap_or(0);
+                    let index = match key.code {
+                        KeyCode::Home => 0,
+                        KeyCode::End => count - 1,
+                        KeyCode::PageDown => current.saturating_add(page_step.get()).min(count - 1),
+                        _ => current.saturating_sub(page_step.get()),
+                    };
+                    table_state.select(Some(index));
+                    focus_anchor = Some(tree_rows[index].id.clone());
                 }
                 KeyCode::Enter => {
                     detail_scroll.set(0);
@@ -1576,6 +1815,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                         notice = None;
                         expanded = None;
                         table_state.select(Some(0));
+                        focus_anchor = None;
                         next_refresh = Instant::now();
                     }
                 }
@@ -1583,6 +1823,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                     selection.list_filter = selection.list_filter.next();
                     expanded = None;
                     table_state.select(Some(0));
+                    focus_anchor = None;
                     changed = true;
                 }
                 KeyCode::Char('f' | 'ㄹ') => notice = Some(Text::SelectionLocked),

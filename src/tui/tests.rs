@@ -1620,6 +1620,149 @@ fn oversized_details_scroll_in_small_table_without_hiding_summary() {
     }
 }
 
+/// Use the production row renderer in a bordered table with a header and another session.
+/// This catches rail placement errors caused by table scrolling, not just scrollbar math.
+fn draw_detail_table(
+    terminal: &mut Terminal<ratatui::backend::TestBackend>,
+    lang: Language,
+    info: &crate::activity::View,
+    scroll: &std::cell::Cell<usize>,
+) {
+    let mut state = TableState::default().with_selected(Some(1));
+    terminal
+        .draw(|frame| {
+            let area = frame.area();
+            let row = session_row(
+                SessionDisplay {
+                    id: "detail-scroll-test",
+                    title: "Details",
+                    model_badge: None,
+                    activity: Some(info),
+                    detail_scroll: Some(scroll),
+                    height_limit: area.height.saturating_sub(3) as usize,
+                    dimmed: false,
+                    status: "Ready",
+                    checked: "12:34:56",
+                    detail: "tail-marker",
+                    settings: Some(Line::from(Span::styled(
+                        "Effort: xhigh",
+                        Style::default().fg(Color::Rgb(255, 165, 0)),
+                    ))),
+                    selected: true,
+                    focused: true,
+                    editable: true,
+                    expanded: true,
+                    token_usage: None,
+                },
+                area.width.saturating_sub(2) as usize,
+                lang,
+                Style::default(),
+            );
+            frame.render_stateful_widget(
+                Table::new([Row::new(["other-session"]), row], [Constraint::Min(0)])
+                    .header(Row::new(["Header"]))
+                    .block(Block::default().borders(Borders::ALL)),
+                area,
+                &mut state,
+            );
+        })
+        .unwrap();
+}
+
+#[test]
+fn detail_scrollbar_tracks_wrapped_lines_and_shows_all_after_resize() {
+    for lang in [Language::Kor, Language::Eng] {
+        for width in [32, 60, 80, 118] {
+            let info = crate::activity::View {
+                confirmed: false,
+                summaries: vec![],
+                details: (0..40)
+                    .map(|i| format!("detail-{i:02} 한글 줄바꿈 확인"))
+                    .collect(),
+            };
+            let scroll = std::cell::Cell::new(0);
+            let mut terminal =
+                Terminal::new(ratatui::backend::TestBackend::new(width, 12)).unwrap();
+            let mut thumb_positions = Vec::new();
+            for offset in [0, 20, 10000] {
+                scroll.set(offset);
+                draw_detail_table(&mut terminal, lang, &info, &scroll);
+                let buf = terminal.backend().buffer();
+                let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+                assert!(text.contains("12:34:56"));
+                assert!(text.contains("PgUp/PgDn"));
+                assert!(text.contains(if offset == 10000 {
+                    "100%"
+                } else if offset == 0 {
+                    "0%"
+                } else {
+                    "%"
+                }));
+                assert!(scroll.get() < 10000);
+                let rail_x = width - 2;
+                let thumb = (0..12).find(|y| buf[(rail_x, *y)].symbol() == "█").unwrap();
+                thumb_positions.push(thumb);
+                assert_eq!(buf[(rail_x, thumb)].fg, Color::Cyan);
+                // Timestamp/summary width is unaffected; the rail never extends into the frame.
+                assert_ne!(buf[(rail_x + 1, thumb)].symbol(), "█");
+                assert_eq!(buf[(rail_x, thumb)].bg, Color::Reset);
+                if offset == 10000 {
+                    assert!(text.contains("tail-marker"));
+                }
+            }
+            assert!(thumb_positions[0] < thumb_positions[1]);
+            assert!(thumb_positions[1] <= thumb_positions[2]);
+
+            terminal.backend_mut().resize(118, 100);
+            terminal.autoresize().unwrap();
+            draw_detail_table(&mut terminal, lang, &info, &scroll);
+            assert_eq!(scroll.get(), 0);
+            let buf = terminal.backend().buffer();
+            let text: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+            let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+            assert!(compact.contains(&lang.text(Text::AllDetails).replace(' ', "")));
+            assert!(text.contains("detail-00"));
+            assert!(text.contains("detail-39"));
+            assert!(!text.contains("PgUp/PgDn"));
+            assert!(
+                buf.content
+                    .iter()
+                    .any(|cell| cell.symbol() == "x" && cell.fg == Color::Rgb(255, 165, 0))
+            );
+            let rail: Vec<_> = (2..99)
+                .map(|y| &buf[(116, y)])
+                .filter(|cell| cell.fg == Color::Cyan && cell.symbol() == "█")
+                .collect();
+            assert!(rail.len() > 40);
+        }
+    }
+}
+
+#[test]
+fn detail_scrollbar_handles_short_and_tiny_viewports_without_hiding_summary() {
+    for height in [1, 2, 3, 4, 10] {
+        let scroll = std::cell::Cell::new(1000);
+        let lines = vec![Line::raw("Summary"), Line::raw("One"), Line::raw("Two")];
+        let visible = detail_viewport(lines, 60, height, Some(&scroll), Language::Eng);
+        assert!(visible.len() <= height);
+        assert_eq!(visible[0].to_string(), "Summary");
+        if height >= 4 {
+            assert_eq!(scroll.get(), 0);
+            assert!(
+                visible
+                    .last()
+                    .unwrap()
+                    .to_string()
+                    .contains("All shown · 2/2 · 100%")
+            );
+            assert_eq!(visible[1].spans.last().unwrap().content, "█");
+            assert_eq!(visible[2].spans.last().unwrap().content, "█");
+        } else if height == 2 {
+            assert!(visible[1].to_string().contains("increase terminal height"));
+        }
+    }
+}
+
 #[test]
 fn model_family_badge_uses_aligned_names_and_effort_colors() {
     for (model, effort, name, color) in [
@@ -1676,4 +1819,283 @@ fn model_family_badge_uses_aligned_names_and_effort_colors() {
     }
     assert_eq!(model_badge(None, false).spans[1].content, "?");
     assert_eq!(model_badge(None, true).spans[1].content, "—");
+}
+
+#[test]
+fn help_consumes_keys_and_closes_before_underlying_view() {
+    let mut help = None;
+    let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+    assert!(!handle_help_key(key(KeyCode::Down), &mut help, 10));
+    assert!(handle_help_key(key(KeyCode::Char('?')), &mut help, 10));
+    assert_eq!(help, Some(0));
+    assert!(handle_help_key(key(KeyCode::PageDown), &mut help, 10));
+    assert_eq!(help, Some(10));
+    for code in [KeyCode::Char(' '), KeyCode::Tab, KeyCode::Char('r')] {
+        assert!(handle_help_key(key(code), &mut help, 10));
+        assert_eq!(help, Some(10));
+    }
+    assert!(!handle_help_key(
+        KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL),
+        &mut help,
+        10
+    ));
+    for close in [
+        KeyCode::Esc,
+        KeyCode::Char('q'),
+        KeyCode::Char('ㅂ'),
+        KeyCode::Char('?'),
+    ] {
+        help = Some(10);
+        assert!(handle_help_key(key(close), &mut help, 10));
+        assert_eq!(help, None);
+    }
+}
+
+#[test]
+fn refreshed_rows_keep_enter_target_by_id_instead_of_row_number() {
+    let threads = BTreeMap::new();
+    let collapsed = HashSet::new();
+    let rows = |ids: &[&str]| {
+        crate::tree::display_rows(
+            &ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(),
+            &threads,
+            &collapsed,
+            false,
+        )
+    };
+    let mut state = TableState::default().with_selected(Some(0));
+    let mut anchor = None;
+    restore_session_focus(&mut state, &mut anchor, &rows(&["existing"]), &threads);
+    let expanded = anchor.clone();
+    let refreshed = rows(&["new", "existing"]);
+    restore_session_focus(&mut state, &mut anchor, &refreshed, &threads);
+    assert_eq!(state.selected(), Some(1));
+    assert_eq!(
+        Some(&refreshed[state.selected().unwrap()].id),
+        expanded.as_ref()
+    );
+    // Enter still closes the same session; a subsequent refresh cannot redirect a reopen.
+    restore_session_focus(
+        &mut state,
+        &mut anchor,
+        &rows(&["existing", "new"]),
+        &threads,
+    );
+    assert_eq!(state.selected(), Some(0));
+    assert_eq!(anchor.as_deref(), Some("existing"));
+    restore_session_focus(&mut state, &mut anchor, &[], &threads);
+    assert_eq!(state.selected(), None);
+    assert_eq!(anchor, None);
+    restore_session_focus(&mut state, &mut anchor, &rows(&["new"]), &threads);
+    assert_eq!(state.selected(), Some(0));
+}
+
+#[test]
+fn long_details_open_for_first_and_last_session_with_persistent_table_offset() {
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+    let scroll = std::cell::Cell::new(0);
+    let info = crate::activity::View {
+        confirmed: false,
+        summaries: vec![],
+        details: (0..30).map(|i| format!("detail-{i}")).collect(),
+    };
+    let mut state = TableState::default().with_selected(Some(0));
+    for expanded in [Some(0), Some(1), None, Some(0), None] {
+        let selected = expanded.unwrap_or(1);
+        state.select(Some(selected));
+        terminal
+            .draw(|frame| {
+                let mut heights = Vec::new();
+                let rows: Vec<_> = ["first-session", "last-session"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, id)| {
+                        let lines = session_row_lines(
+                            SessionDisplay {
+                                id,
+                                title: id,
+                                model_badge: None,
+                                activity: Some(&info),
+                                detail_scroll: (Some(i) == expanded).then_some(&scroll),
+                                height_limit: detail_height_budget(9, 2),
+                                dimmed: false,
+                                status: "Ready",
+                                checked: "12:34:56",
+                                detail: "",
+                                settings: None,
+                                selected: false,
+                                focused: i == selected,
+                                editable: true,
+                                expanded: Some(i) == expanded,
+                                token_usage: None,
+                            },
+                            78,
+                            Language::Eng,
+                            Style::default(),
+                        );
+                        heights.push(lines.len());
+                        row_from_lines(lines)
+                    })
+                    .collect();
+                backfill_table_offset(&mut state, &heights, 9);
+                frame.render_stateful_widget(
+                    Table::new(rows, [Constraint::Min(0)])
+                        .header(Row::new(["Header"]))
+                        .block(Block::default().borders(Borders::ALL)),
+                    frame.area(),
+                    &mut state,
+                );
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
+        assert!(text.contains(if selected == 0 {
+            "first-session"
+        } else {
+            "last-session"
+        }));
+        assert!(text.contains("first-session"));
+        assert!(text.contains("last-session"));
+        assert_eq!(text.contains("detail-0"), expanded.is_some());
+        assert_eq!(text.contains("PgUp/PgDn"), expanded.is_some());
+        assert_eq!(text.contains("▼"), expanded.is_some());
+    }
+}
+
+#[test]
+fn collapsed_rows_backfill_the_list_instead_of_looking_missing() {
+    let mut state = TableState::default().with_selected(Some(1));
+    *state.offset_mut() = 1;
+    backfill_table_offset(&mut state, &[2, 2], 12);
+    assert_eq!(state.offset(), 0);
+    assert_eq!(state.selected(), Some(1));
+    // Many rows: fill only spare space, keeping the focused row visible.
+    *state.offset_mut() = 18;
+    state.select(Some(19));
+    backfill_table_offset(&mut state, &[2; 20], 12);
+    assert_eq!(state.offset(), 14);
+    assert_eq!(visible_session_count(&[2; 20], state.offset(), 12), 6);
+    // A taller row or a smaller terminal may need Ratatui to move forward instead.
+    *state.offset_mut() = 0;
+    state.select(Some(1));
+    backfill_table_offset(&mut state, &[9, 2], 6);
+    assert_eq!(state.offset(), 0);
+}
+
+#[test]
+fn help_pages_use_viewport_size_and_home_end_stay_in_help() {
+    for page in [1, 7, 20, 60] {
+        let mut help = Some(0);
+        assert!(handle_help_key(
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+            &mut help,
+            page
+        ));
+        assert_eq!(help, Some(page as u16));
+        assert!(handle_help_key(
+            KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+            &mut help,
+            page
+        ));
+        assert_eq!(help, Some(u16::MAX));
+        assert!(handle_help_key(
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &mut help,
+            page
+        ));
+        assert_eq!(help, Some(0));
+    }
+}
+
+#[test]
+fn detail_context_budget_keeps_neighbors_visible_across_widths_and_heights() {
+    let info = crate::activity::View {
+        confirmed: false,
+        summaries: vec![("activity".into(), false)],
+        details: (0..50)
+            .map(|i| format!("line-{i} 한글과 English의 긴 상세 내용"))
+            .collect(),
+    };
+    for lang in [Language::Kor, Language::Eng] {
+        for width in [32, 60, 80, 132] {
+            for height in [10, 12, 20, 24, 40] {
+                let mut terminal =
+                    Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+                let mut state = TableState::default();
+                let scroll = std::cell::Cell::new(0);
+                for expanded in [Some(0), Some(1), None] {
+                    state.select(Some(expanded.unwrap_or(1)));
+                    let available = height.saturating_sub(3) as usize;
+                    terminal
+                        .draw(|frame| {
+                            let mut heights = Vec::new();
+                            let rows: Vec<_> = ["FIRST", "LAST"]
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, id)| {
+                                    let lines = session_row_lines(
+                                        SessionDisplay {
+                                            id,
+                                            title: id,
+                                            model_badge: None,
+                                            activity: Some(&info),
+                                            detail_scroll: (expanded == Some(index))
+                                                .then_some(&scroll),
+                                            height_limit: detail_height_budget(available, 2),
+                                            dimmed: false,
+                                            status: "Ready",
+                                            checked: "12:34:56",
+                                            detail: "tail",
+                                            settings: None,
+                                            selected: false,
+                                            focused: state.selected() == Some(index),
+                                            editable: true,
+                                            expanded: expanded == Some(index),
+                                            token_usage: None,
+                                        },
+                                        width.saturating_sub(2) as usize,
+                                        lang,
+                                        Style::default(),
+                                    );
+                                    heights.push(lines.len());
+                                    row_from_lines(lines)
+                                })
+                                .collect();
+                            backfill_table_offset(&mut state, &heights, available);
+                            frame.render_stateful_widget(
+                                Table::new(rows, [Constraint::Min(0)])
+                                    .header(Row::new(["Header"]))
+                                    .block(Block::default().borders(Borders::ALL)),
+                                frame.area(),
+                                &mut state,
+                            );
+                        })
+                        .unwrap();
+                    let text: String = terminal
+                        .backend()
+                        .buffer()
+                        .content
+                        .iter()
+                        .map(|cell| cell.symbol())
+                        .collect();
+                    // Very narrow screens reserve the title width for status/context/time.
+                    assert_eq!(
+                        text.matches("12:34:56").count(),
+                        2,
+                        "{width}x{height}, {expanded:?}"
+                    );
+                    if width >= 60 {
+                        assert!(text.contains("FIRST"), "{width}x{height}, {expanded:?}");
+                        assert!(text.contains("LAST"), "{width}x{height}, {expanded:?}");
+                    }
+                    assert_eq!(state.offset(), 0);
+                }
+            }
+        }
+    }
 }
