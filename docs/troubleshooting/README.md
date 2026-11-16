@@ -9,6 +9,7 @@
 | BUG-001 | 2026-11-13 | [데몬 버전 검사로 전체 조회 차단](BUG-001-daemon-version-gate.md) | 수정·검증 완료 | 재발 시 버전 차단 코드 재도입 여부 확인 |
 | OBS-002 | 2026-11-13 | [제목 없는 일시적 Loaded 항목 및 이전 선택 복원](OBS-002-transient-loaded-and-saved-selection.md) | 보류 / 발생 원인 미확인 | 재발 시 동일 시점 Loaded ID·메타데이터·선택 파일 비교 |
 | OBS-003 | 2026-11-11 | [Stored Today 0 / Loaded 2 불일치](OBS-003-stored-zero-loaded-two.md) | 미해결 | 원래 요청 파라미터·응답과 DB-only 동작 비교 |
+| OBS-004 | 2026-11-16 | [답변 전 작업 진행과 CLI 질문창·모니터 질문 표시 잔존](OBS-004-async-question-work-continues.md) | 알려진 문제 / 미해결 / 조사 보류 | 사용자 요청 시 재조사. 전체 관측 경로와 미확인 조건은 기록 참고 |
 
 ## 기록 방법
 

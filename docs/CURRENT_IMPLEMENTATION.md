@@ -375,3 +375,16 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 - 실제 데몬 수신: `cargo test --locked live_question_reply_identity -- --ignored --nocapture`로 Loaded 중 최대 10개 Thread의 최신 대화 20턴을 읽었다. 사용자가 알린 원격 브랜치 질문 세션에서 질문 1개·답변 ID 1개·일치 1개를 확인했다. 본문은 출력·저장하지 않았다. `live_additional_information` 조회도 성공했고 해당 세션의 최신 턴은 이미 완료 상태였다. 이 조회는 기존 답변을 대조한 시험이며 신규 질문을 생성하지 않았다. 후속으로 사용자가 실제 질문이 있는 상태의 `질문 대기 중 (1개)` 화면을 제공하고, 답변한 뒤 표시가 사라졌다고 확인했다. 19:11:26 갱신 화면에도 같은 세션이 Working인 채 질문 행이 사라진 것을 확인했다. 이 전후 화면 시험은 사용자 제공 캡처·처리 확인에 근거하며 에이전트의 직접 TUI 조작 시험과 구분한다.
 - 한계: CLI에서만 수행된 건너뛰기·자동 만료·전송 전 로컬 큐는 기록에 없을 수 있다. 이들 로컬 상태까지 복원한 것은 아니다. 항목 조회는 10초, full 호환 조회는 30초 간격이므로 답변 반영은 다음 정상 조회 때 이루어진다. 사용자 제공 화면에서는 질문 표시와 제거를 확인했으며 전체 Terminal 레이아웃·색상 시험을 대체하지 않는다.
 - 실행: `cargo build --release --locked` 후 `.\target\release\codex-session-probe.exe`. fmt/Clippy/전체 테스트/릴리스 빌드/diff 검사와 실제 `info`/`list --scope loaded` 회귀 조회를 통과했다. Codex 작업 변경 API와 답변 전송은 추가하지 않았다.
+
+## 2026-11-16 질문 기록과 실제 입력 대기 표시 구분
+
+- 사용자 보고: 답변 전 `not test`로 작업이 계속됐으나 원래 Codex CLI 질문창과 모니터의 `질문 대기 중 (1개)`가 남았다. 후속 화면에서는 이 수정 대화에 답변한 질문만 사라지고 S22+ 질문은 남았다. CLI의 로컬 만료/건너뛰기나 모델이 답변 없이 진행한 이유를 확인한 것은 아니다.
+- 원인과 수정: 이전 표시는 매칭 답변이 없는 기록을 대기로 단정했다. 입력 대기 플래그가 없는 기록은 `질문 기록 · 답변 미확인 (N개)`로 표시하고 확정 대기 강조를 제거했다. 질문과 선택지는 유지하며, 상세에 현재 CLI 대기/건너뛰기/만료를 알 수 없음을 안내한다. 플래그가 있으면 기존 대기 표시를 유지한다. 답변 ID 매칭과 턴 교체/완료/지연 폐기, 공식 Status와 CLI 동작도 유지한다. API와 부작용 계약은 PROTOCOL_AND_STATUS.md 참고.
+- 모의 검증: 질문 이후 assistant가 계속 진행하고 명령이 실행 중이어도 답변 없는 기록을 대기로 확정하지 않음, 이후 실제 입력 대기 플래그가 있으면 중복 없이 대기 표시, 답변 일치 후 제거를 한·영에서 확인했다. `cargo test --locked` 89개 통과/실데몬 전용 4개 ignored. `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`, `cargo build --release --locked`, `git diff --check` 통과.
+- 실제 수신: `cargo test --locked live_additional_information -- --ignored --nocapture`에서 S22+ 질문 세션은 진행 턴 질문 기록 1/미매칭 1/activeFlags 빈 배열, 이 수정 대화는 질문 기록 1/미매칭 0/activeFlags 빈 배열을 수신했다. 본문을 출력하거나 저장하지 않았다. 초기 조회에는 ephemeral thread의 turns/queue 미지원 오류도 수신했으며 이를 성공으로 판정하지 않는다. 이후 Loaded 2개 조회에서는 두 세션 모두 정상 수신했다. 릴리스 EXE의 `info`와 `list --scope loaded --range all` 성공, 서버 버전 표시는 0.167.2였다.
+- 배포/실행: `..\codex-session-probe.exe`는 실행 중 파일 잠금으로 교체하지 못했다. 프로세스 종료 없이 `..\codex-session-probe-question-fix.exe`에 수정본을 복사했고 릴리스 파일과 SHA-256 일치를 확인했다. 같은 상위 폴더이므로 기존 EXE 옆 data/logs 경로를 사용한다. 실행 명령은 `..\codex-session-probe-question-fix.exe` 또는 `.\target\release\codex-session-probe.exe`다. 기존 실행 중 EXE는 이전 코드다.
+- 미검증/범위: 수정본의 실제 터미널 화면 육안 확인, CLI 로컬 질문창 수명, 모델의 답변 대기 강제는 검증/구현하지 않았다. 자동 답변·건너뛰기·작업 중단·질문창 닫기는 수행하지 않았다. 커밋·푸시는 하지 않았다.
+
+### OBS-004 알려진 문제로 유지 (2026-11-16)
+
+사용자 요청에 따라 답변 전 작업 진행과 원래 CLI 질문창 잔존은 **알려진 문제 / 미해결 / 추가 조사 보류**로 기록한다. [OBS-004 전체 재현 경로](troubleshooting/OBS-004-async-question-work-continues.md)에 10:18:19 → 10:19:05 → 10:20:23 → 10:23:18 화면 순서, 실제 수신 데이터, 원본/수정본 EXE와 미확인 조건을 정리했다. 마지막 Ready 화면은 사용자 제공 관측이며 원래 CLI 문제 해결이나 수정본 실행 확인으로 판정하지 않는다. 이전 표시 보완 코드는 유지하며 이번 요청에서는 문서만 갱신했다.

@@ -80,9 +80,9 @@ fn answered_question_record_does_not_keep_a_current_wait_indicator() {
         let waiting = make_view(Some(&thread), true, Some(&Ok(snapshot.clone())), None, lang);
         assert_eq!(waiting.summaries.len(), 1);
         assert!(waiting.summaries[0].0.contains(if lang == Language::Kor {
-            "질문 대기 중"
+            "질문 기록 · 답변 미확인"
         } else {
-            "Waiting for answer"
+            "Recorded questions · reply unverified"
         }));
         assert!(waiting.summaries[0].0.contains("어느 방향?"));
         let mut answered = snapshot.clone();
@@ -105,6 +105,52 @@ fn answer(id: &str, question_ids: &[&str]) -> Value {
         .map(|id| json!({"questionItemId":id,"question":"어느 방향?","answer":"왼쪽"}))
         .collect();
     json!({"type":"userMessage","id":id,"content":[{"type":"text","text":format!("<send_user_message_question_reply>\n{}\n</send_user_message_question_reply>", json!(replies))}]})
+}
+
+#[test]
+fn continued_work_without_reply_is_not_a_confirmed_question_wait() {
+    let mut snapshot = ActivitySnapshot::empty(false);
+    snapshot.running = true;
+    snapshot.add_items(&[
+        question(),
+        json!({"id":"continued","type":"agentMessage","text":"not test; continuing without an answer"}),
+        json!({"id":"cmd","type":"commandExecution","status":"inProgress"}),
+    ], &mut HashSet::new()).unwrap();
+    let mut thread = active();
+    for lang in [Language::Kor, Language::Eng] {
+        thread.status = Status::Active {
+            active_flags: vec![],
+        };
+        let view = make_view(Some(&thread), true, Some(&Ok(snapshot.clone())), None, lang);
+        assert!(!view.confirmed);
+        assert_eq!(view.summaries.len(), 2);
+        assert!(view.summaries.iter().all(|(_, attention)| !attention));
+        assert!(!view.summaries[0].0.contains(if lang == Language::Kor {
+            "질문 대기 중"
+        } else {
+            "Waiting for answer"
+        }));
+        assert!(
+            view.details
+                .iter()
+                .any(|s| s.contains(if lang == Language::Kor {
+                    "만료 여부는 확인할 수 없음"
+                } else {
+                    "expiry state is unknown"
+                }))
+        );
+        // Only the actual status flag confirms input wait, regardless of work.
+        thread.status = Status::Active {
+            active_flags: vec!["waitingOnUserInput".into()],
+        };
+        let view = make_view(Some(&thread), true, Some(&Ok(snapshot.clone())), None, lang);
+        assert!(view.confirmed);
+        assert_eq!(view.summaries.len(), 2);
+        assert!(view.summaries[0].1);
+        assert!(view.summaries[0].0.contains("어느 방향?"));
+    }
+    // A local expiry cannot be inferred from age or subsequent assistant text.
+    assert_eq!(snapshot.pending_questions().count(), 1);
 }
 
 #[test]
@@ -234,7 +280,7 @@ fn polling_same_running_turn_removes_answered_question_and_keeps_new_question() 
             );
             assert_eq!(view.summaries.len(), expected);
             if expected > 0 {
-                assert!(view.summaries[0].0.starts_with("질문 대기 중"));
+                assert!(view.summaries[0].0.starts_with("질문 기록 · 답변 미확인"));
             }
             let mut completed = snapshot;
             completed.running = false;
@@ -625,15 +671,18 @@ fn live_additional_information() {
         let result = fetch(&mut c, &id, &mut legacy);
         match result {
             Ok(s) => {
+                let thread = c.read_thread(&id).unwrap();
                 let goals_with_objectives = c
                     .take_activity_events()
                     .iter()
                     .filter(|e| e.thread == id && e.kind == Kind::Goal && !e.context.is_empty())
                     .count();
                 println!(
-                    "thread={id} active={} questions={} item_previews={} goal_objectives={} partial={} legacy={legacy} ms={}",
+                    "thread={id} active={} questions={} pending_records={} status={:?} item_previews={} goal_objectives={} partial={} legacy={legacy} ms={}",
                     s.running,
                     s.questions.len(),
+                    s.pending_questions().count(),
+                    thread.status,
                     s.fact_details.len(),
                     goals_with_objectives,
                     s.partial,

@@ -806,13 +806,21 @@ fn make_view(
                                 &pending[0].title,
                             );
                         } else {
-                            // Non-blocking questions need not set waitingOnUserInput.
+                            // A recorded async question may have expired or been skipped
+                            // locally while this turn continues. No reply is not proof
+                            // that the CLI is still waiting for the user.
                             let label = if lang == Language::Kor {
-                                format!("질문 대기 중 ({}개)", pending.len())
+                                format!("질문 기록 · 답변 미확인 ({}개)", pending.len())
                             } else {
-                                format!("Waiting for answer ({} questions)", pending.len())
+                                format!("Recorded questions · reply unverified ({})", pending.len())
                             };
-                            v.summaries.push((preview(&label, &pending[0].title), true));
+                            v.summaries
+                                .push((preview(&label, &pending[0].title), false));
+                            v.details.push(tr(
+                                lang,
+                                "질문 기록만 확인됨: CLI의 현재 대기·건너뛰기·만료 여부는 확인할 수 없음",
+                                "Question record only: current CLI waiting, skip or expiry state is unknown",
+                            ));
                         }
                         for q in pending {
                             v.details.push(format!("? {}", q.title));
