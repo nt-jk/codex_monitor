@@ -1,5 +1,11 @@
 # Codex App Server 조회 프로토콜과 Status 정의
 
+> **2026-11-16 개발 로그 옵션(과거 자동 로그 설명보다 우선):** 파일 로그는 기본 꺼짐이다. 전역 CLI 옵션 `--debug-logs`를 명시한 실행에서만 기존 진단 이벤트를 EXE 옆 logs/에 기록한다. 옵션이 없으면 폴더 생성·기존 로그 접근·보존 개수 정리를 하지 않는다. API 계약과 조회 동작은 그대로이며 data 저장은 계속 금지한다.
+
+
+> **2026-11-16:** data 저장·복원은 제거했다. 선택/표시 이름/기간 필터는 실행 중 메모리에만 유지하며 뷰어 파일은 EXE 옆 logs만 저장한다. 아래 과거 선택 JSON 저장 관련 설명은 현재 동작에서 제외한다. API 메서드·요청/응답 계약과 읽기 전용 제약은 변경하지 않았다.
+
+
 > 기준 버전: **Codex daemon 0.167.0** (사용자 Windows PC에서 실측).  
 > 공식 코드: https://github.com/openai/codex/blob/rust-v0.167.0/codex-rs/tui/src/app/agents_overview_view.rs
 

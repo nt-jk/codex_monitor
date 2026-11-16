@@ -171,7 +171,7 @@ fn content(lang: Language, coverage: &str, width: usize) -> Vec<Line<'static>> {
         Span::raw(lang.text(Text::HelpUnselected)),
     ]));
     for text in [
-        lang.text(Text::Autosave),
+        lang.text(Text::SelectionLifetime),
         lang.text(Text::HelpLocked),
         lang.text(Text::Polling),
         coverage,

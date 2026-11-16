@@ -1,4 +1,4 @@
-//! 뷰어 저장 경로를 EXE 옆 data/logs로 정하고 금지된 Codex/AppData 경계를 검사합니다.
+//! 뷰어 저장 경로를 EXE 옆 logs로 정하고 금지된 Codex/AppData 경계를 검사합니다.
 //! 경로 계산·검증·폴더 생성을 분리하며 운영체제 임시 폴더로 저장을 우회하지 않습니다.
 
 //! All viewer-owned files stay in subdirectories beside the executable.
@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// 현재 실행 파일을 기준으로 data 또는 logs 하위 경로를 계산·검증합니다. 폴더 생성은 하지 않습니다.
+/// 현재 실행 파일을 기준으로 logs 하위 경로를 계산·검증합니다. 폴더 생성은 하지 않습니다.
 pub fn directory(name: &str) -> Result<PathBuf> {
     directory_at(&std::env::current_exe()?, name)
 }
@@ -16,10 +16,7 @@ pub fn directory(name: &str) -> Result<PathBuf> {
 /// 지정한 EXE 옆의 허용된 저장 폴더 이름만 조합합니다.
 /// 실제 실행 경로와 테스트용 EXE 경로에 같은 계산을 적용하기 위한 내부 함수입니다.
 fn directory_at(exe: &Path, name: &str) -> Result<PathBuf> {
-    ensure!(
-        matches!(name, "data" | "logs"),
-        "Unknown viewer storage directory"
-    );
+    ensure!(name == "logs", "Unknown viewer storage directory");
     let path = exe
         .parent()
         .context("Executable has no directory")?
@@ -102,11 +99,11 @@ pub(crate) fn test_dir() -> tempfile::TempDir {
 mod tests {
     use super::*;
     #[test]
-    /// EXE 옆 data/logs 경로를 사용하고 허용되지 않은 폴더 이름을 거부하는지 검증합니다.
+    /// EXE 옆 logs 경로를 사용하고 허용되지 않은 폴더 이름을 거부하는지 검증합니다.
     fn storage_uses_executable_subdirectories() {
         let dir = test_dir();
         let exe = dir.path().join("viewer.exe");
-        assert_eq!(directory_at(&exe, "data").unwrap(), dir.path().join("data"));
+        assert!(directory_at(&exe, "data").is_err());
         assert_eq!(directory_at(&exe, "logs").unwrap(), dir.path().join("logs"));
         assert!(directory_at(&exe, "../elsewhere").is_err());
     }

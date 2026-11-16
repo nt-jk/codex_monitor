@@ -116,9 +116,13 @@ impl Writer {
     }
 }
 
-/// 전역 로거를 초기화하고 panic 발생 위치만 추가 기록하는 훅을 설치합니다.
+/// 개발 로그가 켜진 경우에만 전역 로거와 panic 위치 기록 훅을 초기화합니다.
 /// 로그를 열 수 없어도 앱 실행은 계속하며 오류 문자열을 UI/CLI가 확인하도록 보관합니다.
-pub fn init() {
+pub fn init(enabled: bool) {
+    // Disabled means no path checks, directory creation, retention, or panic hook changes.
+    if !enabled {
+        return;
+    }
     let result = (|| -> anyhow::Result<Writer> {
         let dir = crate::storage::directory("logs")?;
         Ok(Writer::open(dir, MAX_BYTES)?)

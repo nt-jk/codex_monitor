@@ -8,7 +8,6 @@ use codex_session_probe::{
     i18n::{Language, Text},
     logging,
     model::{Range, clean, seoul},
-    selection::state_path,
     tui,
 };
 use std::path::PathBuf;
@@ -26,6 +25,9 @@ struct Args {
     /// Existing daemon's absolute UDS path; default: CODEX_HOME/app-server-control/app-server-control.sock
     #[arg(long, global = true)]
     socket: Option<PathBuf>,
+    /// Enable developer diagnostic files beside the executable (off by default)
+    #[arg(long, global = true)]
+    debug_logs: bool,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -86,6 +88,13 @@ fn localized_command(lang: Language) -> clap::Command {
                 "표시 언어 (기본: 한국어, eng: 영어)"
             } else {
                 "Display language (kor: Korean, eng: English)"
+            })
+        })
+        .mut_arg("debug_logs", |a| {
+            a.help(if ko {
+                "개발용 진단 로그 기록 (기본: 꺼짐, EXE 옆 logs 폴더)"
+            } else {
+                "Enable developer diagnostic logs (default: off, executable folder/logs)"
             })
         })
         .mut_arg("socket", |a| {
@@ -180,7 +189,7 @@ fn main() -> Result<()> {
     // --help/--version은 위 파서에서 종료하므로 아래 로그 생성이나 데몬 연결을 실행하지 않습니다.
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     let lang = args.lang;
-    logging::init();
+    logging::init(args.debug_logs);
     if let Some(error) = logging::error() {
         eprintln!("{}", lang.log_error(&error));
     }
@@ -203,7 +212,7 @@ fn run(args: Args) -> Result<()> {
     // Option::map은 값이 있을 때만 변환합니다. 없을 때만 기본 경로를 계산합니다.
     let socket = args.socket.map(Ok).unwrap_or_else(default_socket)?;
     match args.command.unwrap_or(Command::Tui) {
-        Command::Tui => tui::run_with_language(socket, state_path()?, lang),
+        Command::Tui => tui::run_with_language(socket, lang),
         Command::Info => {
             let client = Client::connect(&socket)?;
             println!(
@@ -279,6 +288,27 @@ fn run(args: Args) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debug_logs_are_opt_in_and_global() {
+        assert!(!Args::try_parse_from(["probe"]).unwrap().debug_logs);
+        assert!(!Args::try_parse_from(["probe", "info"]).unwrap().debug_logs);
+        for argv in [
+            vec!["probe", "--debug-logs"],
+            vec!["probe", "--debug-logs", "tui"],
+            vec!["probe", "info", "--debug-logs"],
+            vec!["probe", "list", "--debug-logs"],
+        ] {
+            assert!(Args::try_parse_from(argv).unwrap().debug_logs);
+        }
+        for lang in [Language::Kor, Language::Eng] {
+            assert!(
+                localized_command(lang)
+                    .render_help()
+                    .to_string()
+                    .contains("--debug-logs")
+            );
+        }
+    }
     #[test]
     /// 기본 한국어, 전역 언어 옵션의 위치, 잘못된 언어 및 한·영 도움말을 검증합니다.
     fn language_default_global_option_and_help() {

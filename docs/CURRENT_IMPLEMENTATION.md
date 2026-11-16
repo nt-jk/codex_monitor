@@ -1,5 +1,64 @@
 # 현재 구현 — 2026-11-13
 
+### 2026-11-16 개발 로그 옵션 사용자 재빌드 검증
+
+사용자가 빌드한 기본 경로 `target/release/codex-session-probe.exe`(14:28:53 KST, 2,874,880 bytes, SHA-256 `598A6B30D06D98D12EAA81EF9E48E153D36F4C50090CA2A9445D94B60331EB48`)의 새 옵션을 검증했다. 이전 파일 잠금 이후 기본 release 경로에도 수정본이 준비됐다.
+
+- `python target/verify_release_logs.py`: 해시가 같은 격리 복사본으로 실제 기존 데몬과 Windows ConPTY에서 TUI 3회(off/on/기존 로그 7개가 있는 off) 및 각 info/Loaded JSON 조회 성공. 기본 off에서 로그 미생성, 기존 off에서 원래 바이트/개수 보존, on에서 두 차례 이상 정상 폴링/API/필터/종료 이벤트 기록, data 미생성을 확인했다. logs 자리에 일반 파일이 있는 조건도 off/on 각각 실제 info 성공과 오류 안내 차이/원본 보존을 통과했다. 검증 종료 후 원본 EXE 해시는 동일하다. 원본 EXE 자체의 info/Loaded JSON 조회도 성공했다.
+- `cargo test --locked`: 101 통과, 실패 0, 별도 실행용 4 ignored.
+- 기존 데몬/CLI는 종료·재시작하지 않았다. 시험 산출물은 무시된 target 아래에만 생성했다. 장시간 실행/디스크 가득 참은 미검증이다.
+- 개발자 실행: `.\target\release\codex-session-probe.exe --debug-logs`. 옵션을 생략하면 기본 파일 로그 꺼짐이다.
+
+
+## 2026-11-16 — 개발 로그 opt-in (현재 기준)
+
+파일 진단 로그는 기본 꺼짐이다. 전역 bool 인수 `--debug-logs`를 명시할 때만 `logging::init(true)`로 기존 JSONL 기록/회전/보존 정책과 panic 위치 기록 훅을 활성화한다. 옵션이 없으면 경로 검증·logs 생성·기존 파일 접근·보존 개수 정리를 수행하지 않고 오류로 표시하지도 않는다. TUI/info/list 및 기본 TUI 실행에 공통 적용하며 서브명령 앞뒤에 사용할 수 있다. 한·영 CLI/화면 도움말과 README에 옵션/기본값을 반영했다. 기존 data 저장 제거 정책은 유지한다.
+
+API 메서드·요청/응답 필드와 조회 예외 처리는 변경하지 않았다. 옵션은 로거만 제어하며 실제 폴링 간격과 UI 조회를 바꾸지 않는다. 활성화 후 로그 저장 실패는 기존 LOGGING DISABLED 안내와 폴백 없는 동작을 유지한다. 본문/제목/전체 응답은 계속 기록하지 않는다.
+
+검증:
+- `cargo test --locked`: 101 통과, 실패 0, opt-in 4 ignored. 새 CLI 인수 기본값/전역 위치 검사, 실제 CLI 복사본에서 기본 미생성·기존 7개 로그의 바이트/개수 보존, 명시 활성화 시 이벤트 기록, logs 경로 충돌의 off/on 차이를 포함한다.
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`: 통과.
+- 기본 release 빌드는 기존 EXE 잠금으로 실패. 기존 프로세스를 종료하지 않고 `cargo build --release --locked --target-dir target/build-debug-logs` 성공. 새 EXE는 `.\target\build-debug-logs\release\codex-session-probe.exe`이며 기존 기본 release EXE는 교체하지 못했다.
+- `python target/verify_debug_logs.py`: 새 릴리스 격리 복사본과 Windows ConPTY에서 기본 off/명시 on/기존 logs가 있는 off의 실제 TUI 3회 및 각 info/Loaded JSON 조회를 확인했다. 활성화한 경우 두 번 이상의 성공 폴링과 필터 변경/종료 이벤트 기록, 비활성 두 조건의 파일 바이트/개수 무변경, data 미생성을 검증한다. 시험 도구/복사본은 무시된 target 아래에만 둔다.
+- 미검증: 장시간 부하·디스크 가득 참·모든 터미널/IME 조합. 실제 데몬/기존 CLI를 종료하거나 재시작하지 않았다.
+
+개발자 실행: `.\target\build-debug-logs\release\codex-session-probe.exe --debug-logs`. 일반 실행은 같은 EXE에서 옵션을 생략한다. 기본 release EXE를 사용하려면 실행 중 뷰어를 사용자가 닫은 뒤 다시 빌드해야 한다.
+
+
+### 2026-11-16 사용자 재빌드 검증
+
+사용자가 다시 빌드한 `target/release/codex-session-probe.exe`(수정 시각 14:16:10 KST, 2,871,296 bytes, SHA-256 `8AB13EFBA756EF73A31B9263857CF79A1DE38F173F113F4379316B6D99623578`)를 검증했다. 아래 이전 파일 잠금 기록 이후 기본 release 경로에도 수정본이 준비된 상태다.
+
+- `python target/verify_user_build.py`: 원본과 SHA-256이 같은 격리 복사본에서 실제 기존 데몬에 읽기 전용 연결. data 없음/손상 JSON/data 경로 일반 파일의 3조건 × TUI 2회(총 6회) 모두 통과. Space 선택, Tab 모니터 전환, 모니터에서 선택/필터 잠금, f/한국어 두벌식 필터 전환, q/한국어 두벌식 종료, 재실행 빈 선택·전체 기간 초기화, data 미생성 및 기존 바이트 보존을 확인했다. info/Loaded JSON 목록/도움말/잘못된 인자/없는 소켓과 로그 경로가 일반 파일인 오류 조건도 통과했다. 원본 EXE 해시는 시험 종료 후에도 동일하다.
+- `cargo test --locked`: 98 통과, 0 실패, opt-in 4 ignored. 장시간 실행·디스크 가득 참은 이번에도 미검증이다. 시험 도구와 복사본은 무시된 target 아래에만 생성했다. 기존 데몬/CLI 프로세스는 종료·재시작하지 않았다.
+- 실행: `.\target\release\codex-session-probe.exe`.
+
+
+## 2026-11-16 — data 저장·복원 제거 (현재 기준)
+
+사용자 요청에 따라 선택 목록의 디스크 저장·복원을 모두 제거했다. 아래 과거 기록의 선택 JSON/재실행 복원/저장 오류 설명은 이번 변경으로 대체한다.
+
+- `Selection`은 Thread ID·선택 순서·선택 당시 표시 이름·기간 필터만 메모리에서 보유한다. 스키마/시간대 필드, serde 직렬화, `load`/`save`/`state_path`, 원자 교체 임시 파일을 제거했다. 매 실행마다 빈 선택·전체 기간으로 시작한다.
+- `tui::run(socket)` / `run_with_language(socket, lang)`은 선택 경로를 받지 않고 `Selection::default()`로 시작한다. Space 선택/해제, f 및 한국어 두벌식 키의 필터 전환, Tab 모니터, 실행 중 필터 밖 선택 유지, 새 세션 자동 선택 금지는 보존했다.
+- 저장 실패·불러오기 실패 안내와 `selection_loaded`/`selection_save` 로그를 제거했다. 도움말은 한·영으로 실행 중에만 선택/필터가 유지됨을 안내한다. 필터 변경 진단은 `filter_changed` 이벤트로 남긴다.
+- 운영 저장 경로는 EXE 옆 `logs/`만 허용하며 `storage::directory("data")`는 오류다. 기존 data 폴더/JSON은 읽기·수정·이관·자동 삭제하지 않는다. `tempfile`은 테스트 전용 의존성으로 이동했다. 기존 전체 빌드 정리 도구의 data 보존은 구버전 사용자 파일 보호용으로만 유지하며 앱 저장 기능은 아니다.
+- CLI 인자/출력과 App Server 메서드·요청/응답 필드는 변경하지 않았다. 선택/필터 조작은 메모리와 진단 로그만 변경한다. 데몬 상태 변경 API, DB/설정/rollout 쓰기, 데몬/기존 CLI 종료·재시작은 하지 않았다. 로그 경로 오류는 기존처럼 알리고 폴백 없이 계속 실행한다. 잘못된 기존 선택 JSON 때문에 실행을 차단하는 경로도 없어졌다.
+
+### 실행 명령과 검증 결과
+
+- `cargo fmt --check`: 통과.
+- `cargo test --locked`: 98 통과(라이브러리 95 + CLI 1 + 통합 2), 실패 0, opt-in 실환경 테스트 4개 ignored. 선택 순서/필터/조회 누락/발견 시 보존, 새 실행 기본값, data 경로 거부, EXE 기준 logs만 생성, AppData/CWD 무변경, 모의 연결 단절/타임아웃 복구와 읽기 전용 API 검증 포함.
+- `cargo clippy --locked --all-targets -- -D warnings`: 통과. 저장 로직 제거 후 남았던 Context import 경고를 수정했다.
+- 기본 `cargo build --release --locked`: 기존 `target/release/codex-session-probe.exe` 파일 잠금으로 액세스 거부. 기존 프로세스를 종료하지 않고 `cargo build --release --locked --target-dir target/build-no-data`로 우회 빌드 성공.
+- 새 실행 명령: `.\target\build-no-data\release\codex-session-probe.exe`. 기본 `target/release`의 잠긴 EXE는 새 코드로 교체되지 않았다.
+- Windows ConPTY(pywinpty를 무시된 `target/test-tools`에 설치)에서 새 릴리스 복사본으로 실제 기존 데몬에 읽기 전용 연결했다. `python target/test_no_data_full.py` 통과: data 없음 / 손상된 기존 JSON / data 자리에 일반 파일의 3조건 × 각 2회 실행. Space 선택, f/한국어 두벌식 필터, Tab 전환, 모니터의 선택/필터 잠금, 도움말의 메모리 유지 안내, q/한국어 두벌식 종료, 재실행 시 선택 없음 및 All→Today 초기 필터를 확인했다. data 미생성 또는 원래 바이트 보존, selection_save/selection_loaded 미기록, EXE 옆 logs만 생성도 확인했다.
+- `python target/test_no_data_cli.py` 통과: 도움말(0), 잘못된 인자(2), 실제 info(0), 실제 Loaded JSON 목록(0), 없는 소켓(1), logs 자리에 일반 파일이 있을 때 info 성공/LOGGING DISABLED/원본 보존/저장 폴백 없음. 시험 스크립트·복사본·로그는 무시된 target 아래에만 생성했다. 실제 대화 본문이나 전체 응답은 시험 결과 문서에 기록하지 않았다.
+- UI 시험 장치의 초기 실패 두 건은 두 열 도움말의 터미널 출력 혼합과 필터 라벨 대소문자(`Today`) 가정 때문이었다. 한 열 터미널과 실제 표시 계약으로 시험을 수정한 뒤 3조건 모두 통과했다. 제품 동작 실패로 판단하지 않는다.
+
+미검증: 장시간 동시 실행, 디스크 가득 참, 모든 IME/터미널 조합. opt-in 테스트 4개는 이번에 실행하지 않았으며 별도의 실제 CLI/TUI 조회 결과와 구분한다. 과거 Stored 0 vs Loaded 2 원인은 계속 미해결이다.
+
+
 ## 대기·활동 내용 미리보기
 
 - 요구사항: 목록의 `목표 상태` 같은 종류명에 내용을 조금 붙여 질문·승인·여러 진행 사유를 바로 구분할 수 있게 한다.

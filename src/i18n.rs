@@ -5,7 +5,7 @@
 use crate::model::{Range, Thread};
 use clap::ValueEnum;
 
-/// 실행 옵션으로 고르는 표시 언어입니다. 선택 JSON에는 저장하지 않습니다.
+/// 실행 옵션으로 고르는 표시 언어입니다. 디스크에 저장하지 않습니다.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum Language {
     #[default]
@@ -131,17 +131,18 @@ impl Language {
             ),
             Text::HelpCloseHint => ("닫기", "close"),
             Text::HelpScrollHint => ("스크롤", "scroll"),
-            Text::Autosave => (
-                "선택 변경 사항은 자동 저장됩니다.",
-                "Selection changes are saved automatically.",
+            Text::SelectionLifetime => (
+                "선택과 기간 필터는 실행 중에만 유지됩니다.",
+                "Selections and date filters last only for this run.",
             ),
             Text::Polling => (
                 "조회 완료 후 5초 간격 갱신. Loaded는 터미널 창 목록이 아닙니다.",
                 "Read-only metadata polling every 5s. Loaded threads are not terminal windows.",
             ),
-            Text::Logs => ("로그: 실행 파일 폴더/logs", "Logs: executable folder/logs"),
-            Text::SaveFailed => ("저장 실패 (메모리에만 유지)", "SAVE FAILED (memory only)"),
-            Text::LoadFailed => ("선택 파일을 읽을 수 없습니다", "Cannot load selection file"),
+            Text::Logs => (
+                "개발 로그: --debug-logs로 활성화 (기본 꺼짐), 실행 파일 폴더/logs",
+                "Developer logs: --debug-logs enables logging (default off), executable folder/logs",
+            ),
             Text::Terminal => (
                 "TUI는 대화형 터미널이 필요합니다. 비대화형 환경에서는 info 또는 list를 사용하세요.",
                 "TUI needs an interactive terminal; use info or list for noninteractive output",
@@ -283,11 +284,9 @@ pub enum Text {
     MonitorGuide,
     ChooseFirst,
     EditSelection,
-    Autosave,
+    SelectionLifetime,
     Polling,
     Logs,
-    SaveFailed,
-    LoadFailed,
     Terminal,
     Endpoint,
     Connected,

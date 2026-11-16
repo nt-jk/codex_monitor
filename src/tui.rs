@@ -1,4 +1,4 @@
-//! TUI(터미널 화면)의 렌더링, 키 입력, 선택 저장과 세 조회 worker를 연결합니다.
+//! TUI(터미널 화면)의 렌더링, 키 입력, 메모리 선택과 세 조회 worker를 연결합니다.
 //! 세션 상태·계정 한도·대화 이력은 각각 연결과 채널을 가져 느린 조회가 다른 조회를 막지 않습니다.
 //! 여기의 OS 작업 스레드(std::thread)와 Codex 대화 Thread ID는 서로 다른 개념입니다.
 //! mpsc 채널은 UI → 조회 명령, worker → 조회 결과의 소유권을 전달해 공유 가변 상태를 줄입니다.
@@ -11,7 +11,7 @@ use crate::{
     selection::Selection,
     usage::{AccountRateLimits, TokenUsageObservation, TokenUsageSource, compact_tokens},
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use chrono::{DateTime, Utc};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
@@ -1149,26 +1149,20 @@ fn rate_limit_worker(
 }
 
 /// 기본 언어(한국어)로 TUI를 실행하는 편의 함수입니다.
-pub fn run(socket: PathBuf, path: PathBuf) -> Result<()> {
-    run_with_language(socket, path, Language::default())
+pub fn run(socket: PathBuf) -> Result<()> {
+    run_with_language(socket, Language::default())
 }
 
-/// 선택 복원·백그라운드 조회·화면 그리기·키 입력·선택 저장을 조율하는 TUI 실행 함수입니다.
+/// 메모리 선택·백그라운드 조회·화면 그리기·키 입력을 조율하는 TUI 실행 함수입니다.
 /// 조회 완료 후 세션 5초/계정 60초 간격으로 다시 요청하며 busy 플래그로 중복 요청을 막습니다.
 /// 대화 조회는 화면 진입·페이지 이동·수동 갱신 때만 요청하며 본문을 파일에 저장하지 않습니다.
-/// 손상된 선택 JSON은 화면 준비 전에 오류로 반환하고, 실행 중 저장 실패는 화면에 표시합니다.
-pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Result<()> {
+/// 매 실행마다 빈 선택과 전체 기간으로 시작하며 선택 파일을 읽거나 쓰지 않습니다.
+pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
     anyhow::ensure!(
         io::stdout().is_terminal() && io::stdin().is_terminal(),
         lang.text(Text::Terminal)
     );
-    // 손상된 JSON이면 터미널 모드 변경과 저장 전에 중단해 기존 선택 파일을 보호합니다.
-    let mut selection = Selection::load(&path)
-        .with_context(|| format!("{}: {}", lang.text(Text::LoadFailed), path.display()))?;
-    logging::event(
-        "selection_loaded",
-        json!({"count":selection.selected_threads.len(),"filter":selection.list_filter.label()}),
-    );
+    let mut selection = Selection::default();
     // 세 worker마다 명령/결과 채널을 따로 만듭니다. 연결도 각 worker가 독립적으로 소유합니다.
     // 채널이 닫히면 worker는 다음 수신/전송에서 종료를 감지합니다. UI는 join으로 종료를 기다리지 않습니다.
     // 앱 프로세스가 끝나면 진행 중인 worker도 함께 끝나므로 모든 조회의 완료를 보장하지 않습니다.
@@ -1207,7 +1201,6 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
     let mut busy = false;
     let mut next_refresh = Instant::now();
     let mut connection_error = None;
-    let mut save_error: Option<String> = None;
     let mut notice = None;
     let mut expanded: Option<String> = None;
     let detail_scroll = std::cell::Cell::new(0usize);
@@ -1262,7 +1255,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
             })?;
             busy = true;
         }
-        // 2. 완료된 세션 조회를 메모리에 반영합니다. 선택 JSON은 이 단계에서 바꾸지 않습니다.
+        // 2. 완료된 세션 조회를 메모리에 반영합니다. 선택은 이 단계에서 바꾸지 않습니다.
         while let Ok(update) = results.try_recv() {
             busy = false;
             next_refresh = Instant::now() + Duration::from_secs(5);
@@ -1410,9 +1403,7 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 quota_lines.push(Line::raw(lang.text(Text::MoreUsage)));
             }
             let mut footer = vec![Line::raw(lang.text(Text::HelpHint))];
-            if let Some(error) = &save_error {
-                footer.push(Line::styled(error.clone(), Style::default().fg(Color::Red)));
-            } else if let Some(message) = notice {
+            if let Some(message) = notice {
                 footer.push(Line::styled(
                     lang.text(message),
                     Style::default().fg(Color::Yellow),
@@ -1730,7 +1721,6 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 }
                 continue;
             }
-            let mut changed = false;
             match key.code {
                 KeyCode::Char('c' | 'ㅊ') => {
                     if let Some(id) = focused_id {
@@ -1821,10 +1811,13 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                 }
                 KeyCode::Char('f' | 'ㄹ') if !monitor => {
                     selection.list_filter = selection.list_filter.next();
+                    logging::event(
+                        "filter_changed",
+                        json!({"filter":selection.list_filter.label()}),
+                    );
                     expanded = None;
                     table_state.select(Some(0));
                     focus_anchor = None;
-                    changed = true;
                 }
                 KeyCode::Char('f' | 'ㄹ') => notice = Some(Text::SelectionLocked),
                 KeyCode::Char('r' | 'ㄱ') => {
@@ -1844,21 +1837,9 @@ pub fn run_with_language(socket: PathBuf, path: PathBuf, lang: Language) -> Resu
                             "selection_toggle",
                             json!({"thread_id":t.id.chars().take(128).collect::<String>(),"selected":selection.has(&t.id)}),
                         );
-                        changed = true;
                     }
                 }
                 _ => {}
-            }
-            // 선택/기간이 바뀐 경우에만 파일 저장을 시도합니다. 실패해도 메모리 선택은 유지합니다.
-            if changed {
-                let result = selection.save(&path);
-                logging::event(
-                    "selection_save",
-                    json!({"ok":result.is_ok(),"count":selection.selected_threads.len(),"filter":selection.list_filter.label(),"failure":result.as_ref().err().map(logging::failure)}),
-                );
-                save_error = result
-                    .err()
-                    .map(|e| format!("{}: {e:#}", lang.text(Text::SaveFailed)));
             }
         }
     }

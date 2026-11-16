@@ -1,10 +1,7 @@
 //! 외부에서 라이브러리를 사용하는 통합 테스트입니다.
 //! 시험 EXE를 복사하고 자식 프로세스에만 가짜 환경 변수를 지정해 포터블 저장 정책을 검증합니다.
 
-use codex_session_probe::{
-    logging,
-    selection::{Selection, state_path},
-};
+use codex_session_probe::{logging, selection::Selection};
 use std::{fs, path::PathBuf, process::Command};
 
 // Runs in a copied test executable, so current_exe() exercises the production path.
@@ -16,25 +13,34 @@ fn portable_child() {
         return;
     };
     let root = PathBuf::from(root);
-    let path = state_path().unwrap();
-    assert_eq!(path, root.join("bin/data/selected-threads.json"));
-    let mut selection = Selection::load(&path).unwrap();
-    assert!(selection.selected_threads.is_empty()); // Old AppData JSON is never loaded.
+    let mut selection = Selection::default();
+    assert!(selection.selected_threads.is_empty());
     selection.list_filter = codex_session_probe::model::Range::Week;
-    selection.save(&path).unwrap();
+    let thread = serde_json::from_value(serde_json::json!({
+        "id":"chosen", "createdAt":0, "status":{"type":"idle"}
+    }))
+    .unwrap();
+    selection.toggle(&thread);
+    assert_eq!(selection.monitor_ids(), ["chosen"]);
+    assert!(Selection::default().monitor_ids().is_empty());
     assert_eq!(
-        Selection::load(&path).unwrap().list_filter,
-        selection.list_filter
+        Selection::default().list_filter,
+        codex_session_probe::model::Range::All
     );
-    logging::init();
+    logging::init(true);
     assert!(logging::error().is_none());
     logging::event("portable_storage_check", serde_json::json!({"ok":true}));
     assert!(root.join("bin/logs").is_dir());
-    // Explicit calls cannot write outside the portable folder into AppData either.
-    assert!(
-        selection
-            .save(&root.join("appdata/forbidden.json"))
-            .is_err()
+    // Memory changes must not create data or atomic replacement files.
+    assert!(!root.join("bin/data").exists());
+    let mut entries: Vec<_> = fs::read_dir(root.join("bin"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    entries.sort();
+    assert_eq!(
+        entries,
+        [if cfg!(windows) { "check.exe" } else { "check" }, "logs"]
     );
 }
 
