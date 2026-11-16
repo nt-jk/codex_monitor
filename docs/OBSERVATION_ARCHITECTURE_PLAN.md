@@ -1,8 +1,8 @@
-# Codex·Claude 통합 관측 — 1안 / 2안 구현 계획
+# Codex·Claude 통합 관측 — 3가지 설계 후보
 
-작성일: 2026-11-16 KST. 상태: 설계 기록, 미구현·실환경 연동 미검증.
+작성일/갱신일: 2026-11-16 KST. 상태: **세 후보 저장, 최종 선택 보류·사용자 재검토 대기.** 미구현·실환경 연동 미검증. 구현이나 설치는 다음 작업 지시 때 재개한다.
 
-이 문서는 사용자가 마지막으로 지정한 번호를 따른다. **1안은 Codex·Claude 공통 관측 브리지, 2안은 Claude 전용 수집기와 Rust TUI 통합**이다. 이전 IMPLEMENTATION_PLAN/PROJECT_HANDOFF의 “1안=Rust에서 Claude CLI 직접 호출”은 과거 결정이며, 이후 방식 선택과 범위는 이 문서를 우선한다. CLI 직접 호출은 두 안에서 필요한 경우 별도로 검증할 조회 후보이며 필수 수집 경로가 아니다.
+이 문서는 사용자가 마지막으로 지정한 번호를 따른다. **1안은 Codex·Claude 공통 Rust 브리지, 2안은 Claude 전용 수집기와 Rust TUI 통합, 3안은 JS/TS 전달 코드 공유형**이다. 3안은 앞서 논의한 “1안의 JS/TS 변형”을 정식 후보로 승격한 것이다. 이전 IMPLEMENTATION_PLAN/PROJECT_HANDOFF의 “1안=Rust에서 Claude CLI 직접 호출”은 과거 결정이며, 이후 방식 선택과 범위는 이 문서를 우선한다. CLI 직접 호출은 각 안에서 필요한 경우 별도로 검증할 조회 후보이며 필수 수집 경로가 아니다.
 
 ## 1. 목표와 현재 확인 수준
 
@@ -14,7 +14,7 @@
 - Claude 설치 경로·실응답·Mod 로드·Hooks 수신·원격 연결·자원 비교는 미검증이다. 셸 PATH에서 실행 파일을 찾지 못한 것을 PC 전체의 미설치 증거로 취급하지 않는다.
 - 기존 원격 검토의 Linux 소켓/SSH 정보는 과거 관측이다. 주소·계정·PID·소켓을 코드에 고정하지 않고 연결 시험 때 다시 확인한다.
 
-## 2. 두 안의 구조와 선택 기준
+## 2. 세 후보의 구조와 선택 기준
 
 ### 1안 — Codex·Claude 공통 관측 브리지
 
@@ -60,24 +60,45 @@ Claude 관측 Mod ── 로컬 HTTP 이벤트 ── Claude Collector(TS → JS
 - Rust는 자신이 만든 collector만 명시적으로 종료·수거한다. 부모가 비정상 종료하면 collector는 stdin EOF로 정리한다. 이 동작과 재연결 누락 처리는 Windows/Linux에서 모의 검증한다.
 - 적합: Claude 수집 코드를 JS/TS 패키지로 독립 개발하고 Rust 수정 범위를 줄이려는 경우. Node 런타임·배포물·자식 수명 관리가 추가된다.
 
-### 비교와 기본 진행 방향
+### 3안 — JS/TS 전달 코드 공유형
 
-| 기준 | 1안 | 2안 |
-|---|---|---|
-| 수집 단위 | 호스트별 Codex+Claude | Claude 전용 프로세스 |
-| 별도 JS 런타임 | 불필요; Mod는 Claude 내부 실행 | Node.js 필요 |
-| Codex 관측 | 기존 API + 선택적 Hooks | 현재 로컬 API 유지 |
-| 원격 Codex 확장 | 공통 브리지 경로에 포함 | 별도 경로 추가 필요 |
-| 수집기 공유 | 여러 TUI가 호스트 브리지 공유 가능 | 초기 버전은 TUI 소유 collector 1개 |
-| 주된 추가 비용 | 브리지·연결·Hook 전달기 | Node·수집기·연결·제품 조회 |
-| 상태 정보의 범위 | 검증한 API와 이벤트만 | 동일; JS 사용만으로 관측 범위가 넓어지지 않음 |
+```text
+Codex Hook → Node.js 전달기(JS/TS) ──┐
+                                    ├→ 공통 Rust Observer Bridge → Rust TUI
+Claude 내부 Mod(JS/TS) ──────────────┘
+                                           ↕
+                                 로컬 연결 / 원격 SSH 터널
+```
 
-1안을 장기 목표로 두고, 2안은 독립 대안으로 보존한다. 이번 요청은 두 안의 문서화이며 한 안의 구현 완료나 2안으로의 최종 전환을 뜻하지 않는다. 자원 우열은 확정하지 않고 같은 이벤트 수·세션 수·호스트 수에서 비교한다. 두 안을 동시에 구현하거나 장애 시 암묵적으로 전환하지 않는다.
+- 1안의 호스트별 Rust 브리지를 유지하되 Codex Hook 전달기를 Rust 대신 JS/TS로 작성한다. 2안처럼 Claude 전용 Node 수집기를 상주시키는 안과 구분한다.
+- 공통 TS 코어는 이벤트 자료형·검증·식별자/시각 변환·정규화 규칙을 공유한다. Claude와 Codex의 플러그인 manifest·등록·빌드 진입점은 제품별로 분리한다. 같은 설치 파일을 그대로 양쪽에 로드한다고 가정하지 않는다.
+- Claude Mod는 Claude 내부 실행과 공식 HTTP API를 사용한다. Codex command Hook은 Node.js 전달기를 실행하고 Node HTTP API로 브리지에 보낸다. 전송 함수는 제품별 Adapter로 주입하며 공통 코어에 Node 전용 API를 넣지 않는다.
+- TS는 배포 전에 각 실행 환경에 맞는 JS로 빌드한다. Codex 호스트에는 검증된 Node 런타임이 필요하고, Claude Mod에는 별도 Node 프로세스가 필요하지 않다.
+- Codex의 초기 상태·공식 Status는 기존 데몬 조회를 유지한다. JS 전달기는 이벤트만 보완하며 메타데이터 전체를 Hook만으로 복원하지 않는다. Claude 초기 coverage와 미관측 처리는 1안과 같다.
+- Codex Hook마다 Node를 실행하는 비용, burst 때 프로세스 수, 전송 시간·출력 상한을 측정한다. 비용을 숨기려고 무단 상주 데몬·저장 큐·CLI fallback을 추가하지 않는다. 구조 변경이 필요하면 별도 설계로 재검토한다.
+- 원격은 1안과 같은 PC별 Rust 브리지/SSH 경로를 사용한다. 제품별 관측·설치·인증과 원격 실측을 각각 통과해야 하며 로컬 성공이 원격 지원 완료는 아니다.
+- 적합: Codex·Claude 관측 코드의 JS/TS 공유와 제품별 이벤트 확장 속도를 우선하는 경우. 추가 Node 의존성과 이벤트당 실행 비용이 비교 대상이다.
+
+### 후보 비교와 검토 상태
+
+| 기준 | 1안 | 2안 | 3안 |
+|---|---|---|---|
+| 수집 단위 | 호스트별 Codex+Claude | Claude 전용 프로세스 | 호스트별 Codex+Claude |
+| Codex 이벤트 전달기 | Rust | 현재 로컬 API 유지 | JS/TS → Node.js |
+| Claude 연결 | 내부 JS/TS Mod → Rust 브리지 | Mod → Node 수집기 → Rust TUI | 내부 JS/TS Mod → Rust 브리지 |
+| 별도 JS 런타임 | 불필요 | Node.js 필요 | Codex 전달기에 Node.js 필요 |
+| 원격 Codex 확장 | 공통 브리지 경로 | 별도 경로 추가 필요 | 공통 브리지 경로 |
+| 수집기 공유 | 여러 TUI가 호스트 브리지 공유 | 초기에는 TUI 소유 collector 1개 | 여러 TUI가 호스트 브리지 공유 |
+| 코드 공유의 중심 | Rust 브리지/공통 모델 | Claude 수집기의 TS 코드 | TS 이벤트 코어+Rust 브리지 |
+| 주된 추가 비용 | 브리지·연결·Rust Hook 전달기 | Node·상주 수집기·연결·제품 조회 | 브리지·연결·이벤트당 Node 전달기 |
+| 검토 관점 | 자원·원격 통합 | Claude 분리 개발 | JS/TS 코드 공유 |
+
+**세 후보를 동등한 검토 대상으로 보존하고 최종안은 정하지 않는다.** 이전의 “1안을 장기 목표로 둔다”는 문구는 이번 사용자 지시로 해제한다. 자원 우열은 같은 이벤트 수·세션 수·호스트 수에서 측정한 뒤 판단한다. 세 안을 동시에 구현하거나 장애 시 암묵적으로 전환하지 않는다. 사용자의 업무 후 재검토를 기다리며 현재는 문서 저장·커밋·푸시까지만 수행한다.
 
 ## 3. 공통 계약과 보존 경계
 
 - SessionKey는 `(host_id, provider, source_id, id_kind, native_id)`로 한다. host_id/source_id는 실행 인수로 지정한 논리 ID이며 PID·IP·제목·cwd로 세션을 병합하지 않는다. 같은 소스에서 실제 응답이 함께 제공한 alias만 사용한다.
-- 공통 wire 메시지는 버전이 있는 hello/snapshot/event/heartbeat/error다. request ID, host/source, 관측 epoch·sequence, 관측 시각, complete/partial 및 capability를 전달한다. 1안은 HTTP+SSE, 2안은 JSONL로 운반하되 자료의 의미는 동일하게 유지한다.
+- 공통 wire 메시지는 버전이 있는 hello/snapshot/event/heartbeat/error다. request ID, host/source, 관측 epoch·sequence, 관측 시각, complete/partial 및 capability를 전달한다. 1안/3안은 HTTP+SSE, 2안은 JSONL로 운반하되 자료의 의미는 동일하게 유지한다.
 - Snapshot에는 원시 상태, 확인된 정규 상태, 복수 대기 이유, 정보별 freshness/지원 여부를 둔다. 수신하지 못한 정보를 0 또는 Ready로 채우지 않는다. 턴 완료·승인 요청 이벤트가 현재 전체 상태를 확정한다고 가정하지 않는다.
 - 첫 연결에 snapshot을 보내고 이후 변경을 전달한다. 재접속은 새 epoch/snapshot으로 동기화한다. 중복·역순·이전 세대 결과를 무시한다. sequence 누락 또는 큐 초과는 resync가 필요함을 알리고 복구되지 않은 항목을 Stale/NotObserved로 둔다.
 - heartbeat는 관측 연결의 생존만 증명한다. 제품 상태나 마지막 성공 시각까지 갱신하지 않는다. 연결 단절은 작업 Error/종료와 구분한다. 선택한 항목은 누락돼도 자동 해제하지 않는다.
@@ -102,22 +123,22 @@ Claude 관측 Mod ── 로컬 HTTP 이벤트 ── Claude Collector(TS → JS
 
 | 단계 | 작업 | 완료/중단 기준 |
 |---|---|---|
-| S0 계약 실측 | 버전·도움말·공식 schema, Mod 관찰/HTTP·Codex Hooks/소켓·설치 범위, snapshot coverage·부작용 확인 | 각 경로를 가능/부분/불가로 기록. 지원하지 않는 경로를 내부 파일/소켓 조작으로 대체하지 않음. CLI 안전성만을 공통화 진입 조건으로 삼지 않고 선택안의 실제 관측 경로를 검증 |
+| S0 계약 실측 | 후보 선택 후 필요한 런타임·빌드·버전·도움말·공식 schema, Mod 관찰/HTTP·Codex Hooks/소켓·설치 범위, snapshot coverage·부작용 확인 | 각 경로를 가능/부분/불가로 기록. 지원하지 않는 경로를 내부 파일/소켓 조작으로 대체하지 않음. CLI 안전성만을 공통화 진입 조건으로 삼지 않고 선택안의 실제 관측 경로를 검증 |
 | S1 공통 모델 | host/source 복합 키, Snapshot/Event/Observation/Capability와 얇은 Adapter, Codex 기존 worker 경계 분리 | Codex-only 회귀 통과. 외부 프로세스·원격·플러그인 설치와 섞지 않음 |
 | S2 최소 수직 구현 | 선택한 한 안으로 Claude 이벤트 1종 → 브리지/collector → Rust 테스트 화면 연결 | 작업/이벤트 변경 없이 수신, 장애 때 제품 작업 유지, 한 세션 ID 대조. 실제 수신과 합성 fixture 구분 |
 | S3 로컬 TUI | Codex+Claude 후보/선택/활동, host/product 표시, snapshot+stream·재연결·지원 안내 | 두 제품 같은 ID 충돌 없음. 임의 선택만 표시, Codex 조회·키 입력이 Claude 지연에 영향받지 않음 |
-| S4 원격 | 1안은 원격 브리지, 2안은 원격 Claude collector와 별도 Codex 경로 검증 | 실제 원격 PC의 기존 Codex 세션 조회와 Claude 이벤트 수신을 각각 확인. SSH·스트림 단절/복구 및 Windows/Linux 차이를 구분 |
+| S4 원격 | 1안/3안은 원격 브리지, 2안은 원격 Claude collector와 별도 Codex 경로 검증 | 실제 원격 PC의 기존 Codex 세션 조회와 Claude 이벤트 수신을 각각 확인. SSH·스트림 단절/복구 및 Windows/Linux 차이를 구분 |
 | S5 자원·종료 | 동일 조건에서 비교 측정, 문서/계약/회귀 결과 반영 | 아래 테스트 충족, 알려진 미검증 명시. 과거 10분 결과를 새 구조의 성능 증거로 쓰지 않음 |
 
 기존 미커밋 선행 정리(누락 선택 해제·폴링 예약)는 별도 변경이다. 이 설계 문서 커밋에 구현을 섞지 않는다. AP/P5~P8 과거 기록은 보존하되 현재 방식 선택은 이 문서를 따른다.
 
 ## 6. 검증 계획
 
-- 기본: cargo fmt --check, cargo test --locked, cargo clippy --locked --all-targets -- -D warnings, git diff --check. CLI 출력·allowlist·저장/로그 정책·한영 입력·대화/질문 회귀를 유지한다. 2안 구현 시 JS 수집기의 프로토콜/수명 테스트를 추가한다.
+- 기본: cargo fmt --check, cargo test --locked, cargo clippy --locked --all-targets -- -D warnings, git diff --check. CLI 출력·allowlist·저장/로그 정책·한영 입력·대화/질문 회귀를 유지한다. 2안은 JS 수집기의 프로토콜/수명, 3안은 공통 TS 코어와 양쪽 제품 Adapter·Node 전달기 종료/시간 제한 테스트를 추가한다.
 - 관측: 합성 fixture에서 시작/완료/승인·질문/중단/도구 실패, 이벤트 중복·역순·누락, epoch 변경, partial snapshot, 미지원 필드, 동일 ID의 다른 제품/호스트를 검증한다. 승인 이벤트만으로 현재 승인 대기 상태를 계속 유지하지 않는다.
 - 장애: 브리지 부재·느림·잘못된 토큰·포트 충돌·과대 JSON·잘못된 JSON·stdio EOF·reader pipe 유지·SSH 단절·자식 비정상 종료를 모의 시험한다. 전송 실패가 제품 실행/응답/승인 결정을 바꾸지 않아야 한다.
 - 초기 상태: 이미 실행 중인 세션에 Mod/Hook을 로드한 경우와 처음부터 로드된 경우를 구분한다. 누락된 과거 이벤트와 미등록 세션을 전체 목록처럼 표시하지 않는다. 미확인 시각은 현재 시각으로 대체하지 않는다.
-- 자원: 같은 2개 호스트·총 10개 세션의 합성 workload, 같은 갱신 주기와 이벤트량에서 두 안의 idle/burst/단절/복구를 비교한다. RSS/private memory·CPU·핸들/FD·스레드/프로세스·네트워크량·화면 반영 p50/p95·큐 최대치를 15분 이상 측정한다. 하나/여러 TUI 조건을 분리한다. 수치 목표는 기준선 측정 후 정하고 더 가볍다고 선결론 내리지 않는다.
+- 자원: 같은 2개 호스트·총 10개 세션의 합성 workload, 같은 갱신 주기와 이벤트량에서 세 안의 idle/burst/단절/복구를 비교한다. 1안과 3안은 같은 Codex 이벤트 집합으로 Rust/Node 전달기 실행 비용을 비교한다. RSS/private memory·CPU·핸들/FD·스레드/프로세스·네트워크량·화면 반영 p50/p95·큐 최대치를 15분 이상 측정한다. 하나/여러 TUI 조건을 분리한다. 수치 목표는 기준선 측정 후 정하고 더 가볍다고 선결론 내리지 않는다.
 - 실환경: 기존 사용자 작업을 시작·중단·재시작해 조건을 만들지 않는다. 허용된 세션에서 실제 수신과 화면을 확인하고, 종료 후 원래 작업이 유지되는지 및 모니터·수집기의 파일 부작용을 감사한다.
 - 보고: 문서 확인 / 모의 시험 / 실제 로컬 수신 / 실제 원격 수신 / 제품 작업 유지 / 파일 감사 / 미검증을 구분한다. Stored 0 vs Loaded 2는 별도 미해결 관측으로 유지한다.
 

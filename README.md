@@ -1,6 +1,6 @@
 # Codex Session Monitor
 
-> **2026-11-16 관측 확장 계획:** [Codex·Claude 1안/2안 비교 및 구현 순서](docs/OBSERVATION_ARCHITECTURE_PLAN.md)를 참고하세요. 현재 실행 코드는 로컬 Codex 전용이며, 플러그인·수집기·원격 연결은 설계 단계입니다.
+> **2026-11-16 관측 확장 계획:** [Codex·Claude 3가지 설계 후보 및 구현 순서](docs/OBSERVATION_ARCHITECTURE_PLAN.md)를 참고하세요. 현재 실행 코드는 로컬 Codex 전용이며, 플러그인·수집기·원격 연결은 설계 단계입니다.
 
 현재 저장소에는 인계 문서를 바탕으로 새로 구현한 Rust 앱 `codex-session-probe` v0.4.0이 있습니다. 이전 프로토타입의 원본 복원은 아닙니다. Windows의 기존 Codex 데몬에만 연결하며, 세션 생성·재개·중단 API는 호출하지 않습니다.
 
