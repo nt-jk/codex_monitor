@@ -1,6 +1,6 @@
 //! 읽기 전용 모니터의 기능을 모듈로 나누어 공개하는 라이브러리 진입점입니다.
 //!
-//! 처음 읽는 순서: main(실행 분기) → model(자료형) → client(조회) → selection(선택 저장)
+//! 처음 읽는 순서: main(실행 분기) → model(자료형) → client(조회) → selection(메모리 선택)
 //! → tui(화면/입력) → history(대화 조회) 순서입니다.
 //! usage·rollout은 사용량, storage·logging은 뷰어 파일을 담당합니다.
 //! 세션 상태·계정 한도·대화는 서로 다른 작업 스레드와 연결에서 조회합니다.
@@ -23,6 +23,7 @@ mod history;
 pub mod i18n;
 pub mod logging;
 pub mod model;
+mod polling;
 mod rollout;
 pub mod selection;
 pub mod storage;

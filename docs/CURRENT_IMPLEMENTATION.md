@@ -39,6 +39,17 @@ VSCode manifest의 `chatgpt.cliExecutable`은 개발 전용이며 일부 확장 
 
 프로세스·TCP 목록, 설치 코드, 공식 소스, version/help 및 기존 읽기 전용 CLI 조회만 수행했다. 보조 Python socket 상대 PID 확인은 이 환경의 `socket.AF_UNIX` 미제공으로 실행되지 않았다. 커널 peer PID를 별도 확인했다고 주장하지 않는다. 서버 재시작/종료·제품 설정 쓰기·DB/rollout 직접 접근·플러그인 설치·Hook 시험·원격 접속은 하지 않았다. 실행 코드는 변경하지 않아 Cargo 회귀 시험은 재실행하지 않았다. 조사용 공식 소스 복사본은 기존 gitignore 대상 `target/server-access-research/`에만 뒀다. 과거 Stored 0 vs Loaded 2는 여전히 미해결이다.
 
+## 2026-11-16 Claude Adapter 선행 정리 1차
+
+- 문서의 Claude 선택 저장/복원·v1/v2 이전 제안을 폐기하고 메모리 선택·기본 로그 off 계약으로 정리했다. 공통화는 AP0 관측 가능성 확인 이후다.
+- 목록/계정 폴링 예약을 내부 Schedule로 분리했다. 조회 중 r(한국어 대응 입력 포함)·Tab/Esc 예약은 한 건으로 합쳐 응답 완료 후 다음 UI 반복에서 최신 화면의 Query로 전송한다. 정상 주기 5초/60초는 유지한다. 대화 화면의 busy 중 r 무시 계약은 그대로다.
+- 선택 화면은 기간 필터를 통과한 Loaded 후보에 Loaded에서 사라진 명시적 선택을 더한다. 누락 선택은 기간 밖이라도 표시하고 Space로 해제할 수 있다. Selection::remove(id)는 메타데이터 없이 해당 ID만 메모리에서 제거하며 없는 ID는 무시한다. 모니터의 Space 잠금·새 세션 자동 선택 금지·재실행 초기화는 유지한다.
+- 새 RPC는 없다. 기존 Query/Update와 요청·응답 필드, allowlist, 오류 전파, Codex CLI JSON은 변경하지 않았다. 예약 및 선택 조작 자체는 네트워크/파일에 쓰지 않는다. 후속 조회는 기존 조회 메서드만 사용한다.
+- 실행: `cargo run --locked -- tui` (개발 로그가 필요할 때만 `--debug-logs` 추가).
+- 검증: `cargo test --locked` **103 passed, 4 ignored**, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `git diff --check` 통과. 새 시험은 5초/60초 지연 중 중복 예약 합치기와 후속 주기, 누락 선택의 후보·그룹 표시·메타데이터 없는 해제다.
+- 미검증/남은 작업: 실제 터미널 키 조작, 실제 데몬 부작용 감사, 기존 장시간 시험의 추가 API/Context 오류 원인·재현 및 분류 보완, Claude AP0, worker/공통 모델/복합 키/캐시 수명 분리. Claude 명령은 실행하지 않았다. 기존 Stored 0 vs Loaded 2는 미해결이다.
+
+
 ## 2026-11-16 — 그룹 사용 조건 10분 추적
 
 사용자가 그룹 보기를 켰다고 알린 실행본을 14:46:42~14:56:43 KST, 601.06초 동안 추적했다. 대상은 `D:\GIT_HUB\codex-session-probe.exe --debug-logs`(PID 2108)이며 시작 로그의 버전은 **0.3.1**이다. SHA-256은 `5585452044285a1296ae66ea339f671cf362b2b837208e342349dfaa65f6629f`로 0.4.0 배포 EXE와 다르다. 이 결과를 0.4.0 배포본의 검증으로 해석하지 않는다.
@@ -569,3 +580,48 @@ Enter 상세의 세션 설정 표시와 c/ㅊ 대화 화면을 추가했다. 대
 - 직접 실행: `target/scroll-review-20261116-111958/`에 새 EXE 복사본을 만들고 `mode con cols=132 lines=22; .\codex-session-probe.exe tui`로 PTY를 실행했다. 실제 Loaded 2개(Needs input/Working)를 수신했다. 각 세션 상세 열기 시 다른 세션을 함께 표시, 닫은 후 두 행 복원, 상세 PgDn/End 100%·Home 복귀, r 갱신, 도움말 End/Home 복귀, 대화 End(412줄의 끝)/PgUp, q 대화 닫기, 복사본에서만 두 대상 선택/Tab 모니터/Enter/ㅂ 닫기/Tab 선택 복귀/g 전환/Home/End/q 정상 종료(exit 0)를 확인했다. 질문에 답하거나 승인하지 않았다.
 - 두 번째 직접 실행: 같은 복사본에서 `mode con cols=80 lines=18; .\codex-session-probe.exe --lang=eng tui`. 좁고 낮은 화면에서도 첫/끝 상세에서 두 세션 요약 보존, PgDn 1–4→5–8 및 End 100%, 도움말 End, 원래 상세로 복귀 후 ㅂ/q 정상 종료(exit 0)를 확인했다. 종료 후 같은 복사본의 `info`가 정상 응답했다(userAgent 0.169.0).
 - 실환경 대화 `n`은 후속 cursor가 없어 이동하지 않았다. 실제 여러 서버 페이지 이동/실환경 새 세션 삽입/장시간 부하/모든 Windows 터미널 테마·폰트는 이번 실행으로 검증했다고 주장하지 않는다. API 페이지·새 세션 삽입·재접속은 기존/추가 모의 검증과 구분한다. 기존 데몬/다른 CLI는 생성·종료·재시작하지 않았다. 사용자 선택 파일은 그대로이며 검증 복사본의 data/와 logs/만 사용했다. 과거 Stored 0 vs Loaded 2 원인은 미해결이다.
+
+## 2026-11-16 1안 결정 기록 — 실행 미착수
+
+- 확정: Adapter는 Rust로 작성하고 std::process::Command로 네이티브 claude.exe의 공식 JSON 조회를 호출한다. 별도 JS/TS helper와 cmd/PowerShell 경유는 사용하지 않는다.
+- 공식 문서에서 agents --json 목록 조회의 존재를 확인했다. 로컬 설치 버전의 동작·coverage·supervisor 무시작·파일 부작용은 아직 검증하지 않았다. 구현 경로는 AP0 조건 통과 전 비활성으로 둔다.
+- 이번 변경은 문서뿐이다. Claude 실행·세션 생성/재개·supervisor 시작/종료·새 API·코드 수정은 하지 않았다. 기존 작업 트리의 선행 정리 변경은 유지했다.
+- 검증: git diff --check. 코드 테스트는 이번 문서 변경으로 재실행하지 않았다. 사용자 지시에 따라 업데이트 후 대기한다.
+
+## 2026-11-17 미니 모니터링
+
+Tab은 선택 ↔ 미니 모니터링 왕복을 유지한다. 기본 행은 아이콘·상태명·Context 막대와 비율·갱신 시각 한 줄이며 Enter로 모델/Effort/활동 등 기존 상세를 펼친다. 미니 상단은 모드·선택 수·갱신 여부로 압축하고 주간 한도는 선택 화면에서 확인한다. 제목은 목록 열에서 빼고 포커스된 세션 제목을 대상 고정 · Tab 안내 옆에 표시한다. 폭 42 미만은 갱신 시각을 생략하고 Context를 우선한다. 그룹·참고 부모·선택 잠금·대화·도움말의 키 처리와 메모리 선택 정책은 유지한다.
+
+기호는 ● Working / ✓ Ready / ? Needs input / × Error / ○ Inactive / ! Unavailable / ~ Stale다. 선택 체크 [✓]와 Ready 기호는 구분하며 한·영 도움말에 범례를 둔다. 화면 안내에는 영어 키만 표시하고 두벌식 입력은 유지한다.
+
+조회 메서드·요청 필드·응답 필드·예외 처리·조회 부작용 경계는 변경하지 않는다. 추가 API, 파일 저장, 기본 로그, 새 의존성은 없다. 이전 일반 모니터 화면 설명은 이 절로 대체한다.
+
+### 미니 모드 검증 결과
+
+- `cargo test --locked`: 105 통과, 실환경 opt-in 4개 ignored. 미니 상태 7종·폭 32/40/59/60/80/118의 열 생략·폭 제한, 접힌 행의 활동 숨김/펼친 상세, 기존 도움말 렌더링·스크롤 회귀 포함.
+- `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo build --release --locked`, `git diff --check`: 통과.
+- `.\target\release\codex-session-probe.exe info`: 기존 데몬 연결 성공. `list --scope loaded --range all --json`: 실제 Loaded 2개 수신. Stored 조회 및 과거 Stored 0 원인 검증은 하지 않음.
+- `tui` 직접 PTY 실행은 도구의 PowerShell 생성 액세스 거부로 실패. 별도 Windows ConPTY 시험도 앱의 interactive terminal 검사에서 종료되어 실제 Tab/Enter/도움말 키 입력·글꼴 육안 검증은 미완료다. 보호 정책은 변경하지 않았다.
+- 실행 명령: `.\target\release\codex-session-probe.exe tui`. `--debug-logs` 없이 실행했으며 기존 데몬/CLI를 종료하거나 재시작하지 않았다.
+
+### 미니 제목·Context 후속 수정
+
+미니 제목 열을 제거하고 현재 포커스 제목을 대상 고정 · Tab 안내 옆으로 이동했다. Context는 15칸의 막대·비율을 유지하며 폭 42 미만에서는 갱신 시각을 숨긴다. 극소 폭에서는 Context도 가용 폭으로 잘린다. 제목·막대·비율·폭 제한 테스트를 갱신했다. cargo test --locked: 106 통과, 4 ignored. fmt --check, Clippy -D warnings, release 빌드 통과. 실제 터미널 키 입력은 앞선 실행 제약으로 미검증이며 이번 수정은 렌더링 테스트로 확인했다. API/CLI/저장 정책 변경 없음.
+
+미니 화면 후속 변경: 별도 상단 박스를 없애고 목록 상단 테두리에 `미니 모니터링 · 선택: N`을 표시한다. 세션 제목과 대상 고정 안내는 표시하지 않는다. 하단 그룹 상태 테두리 안내를 제거하고 `g 그룹 전환  ? 도움말`만 남긴다. Tab/Enter/c 등 입력 동작과 Context 막대·%는 유지한다. 이 설명이 이전 미니 헤더·제목 표시 설명보다 우선한다.
+
+### 2026-11-17 실제 미니 TUI 실행 검증
+
+앞선 미검증 기록을 보완한다. 새 release EXE를 Windows ConPTY(118×30)에서 실제 기존 데몬에 연결해 한·영 각각 실행했다. 콘솔 입출력 핸들을 읽기/쓰기 모드로 연 시험 launcher를 사용해 종전 대화형 검사 문제를 해결했다. 제품 코드의 검사나 보호 정책을 우회·변경하지 않았다. 시험 launcher/스크립트/VT 해석용 pyte는 gitignored target/ 안에만 두었다.
+
+Space로 기존 Loaded 2개 직접 선택 → Tab 진입에서 한·영 모드·선택 2개 테두리, 별도 상단 박스/대상 고정/세션 제목 제거, Context 막대·% 두 행, 하단 g와 ?만 표시됨을 실제 터미널 출력의 VT 화면으로 확인했다. g 그룹 전환, ? 도움말 열기, q 도움말 닫고 복귀, Enter 상세 열기/접기, Tab 선택 복귀, q 정상 종료(exit 0)도 각각 통과했다. 조회 중 상태 변화(Working/Ready)도 수신했다. 세션 시작·중단·답변·승인은 하지 않았다. 실제 글꼴의 픽셀 화면 검증과는 구분한다.
+
+실행 경로: `.\target\release\codex-session-probe.exe --lang eng tui`, `--lang kor tui` (시험 launcher 경유). 재현 도구: `python target/mini_smoke.py` 및 `python target/mini_smoke_ko.py` (launcher 언어를 해당 실행에 맞춤). 로그 옵션은 사용하지 않았다.
+
+하단 전환 안내 보완: 미니 하단은 `Tab 선택  g 그룹 전환  ? 도움말`, 선택 하단은 `Tab 미니 모니터링  g 그룹 전환  ? 도움말`이다. 선택 화면 상단의 긴 Tab 전환 문구는 제거하고 모드·기간·선택 수·화면 밖 선택 수는 유지한다. 키 처리/API/저장 정책은 동일하다.
+
+하단 Tab 안내 검증: cargo test --locked 106 통과(4 ignored), Clippy 통과. 기존 EXE 사용 중 빌드 실패 후 사용자가 종료하여 기본 target/release 재빌드 성공. 새 EXE 실제 ConPTY 실행에서 선택 상단 화살표 제거/선택 하단 Tab 안내/미니 하단 Tab 선택·g·? 표시, 그룹·도움말·상세·Tab 복귀 및 정상 종료를 확인했다.
+
+미니 최종 표시 변경: 상단 테두리는 선택 수 대신 기존 주간 한도 표시(막대·남은 비율·초기화 날짜, 복수 버킷 포함)를 사용한다. 미수신·오류는 기존 한도 안내를 유지한다. Tab/g/? 안내는 하단 테두리에 표시하며 오류 안내는 별도 유지한다. 이전 선택 수/외부 하단 안내 설명보다 우선한다.
+
+v0.4.1 최종 실측: 118×30 ConPTY에서 `미니 모니터링 · 주간 한도 11/18 19:28 [██░░░░░░░░] 21%` 상단과 `└Tab 선택  g 그룹 전환  ? 도움말` 하단 테두리 표시를 확인했다. Context 두 행, 그룹·도움말·상세·Tab 복귀·정상 종료 통과. 배포 빌드는 target/release-v0.4.1/release/codex-session-probe.exe이다.

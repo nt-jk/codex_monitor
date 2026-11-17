@@ -60,6 +60,39 @@ fn restore_session_focus(
     *anchor = index.map(|i| rows[i].id.clone());
 }
 
+/// 기간 내 Loaded 후보와 목록에서 사라진 명시적 선택을 함께 반환합니다.
+/// 누락 선택은 날짜와 무관하게 수동 해제할 수 있으며 새 선택은 만들지 않습니다.
+fn candidate_ids<'a>(
+    loaded: &'a HashSet<String>,
+    threads: &BTreeMap<String, Thread>,
+    selection: &'a Selection,
+    now: DateTime<Utc>,
+) -> Vec<&'a String> {
+    let mut candidates: Vec<_> = loaded
+        .iter()
+        .filter(|id| {
+            threads
+                .get(*id)
+                .is_none_or(|t| selection.list_filter.contains(t.created_at, now))
+        })
+        .collect();
+    // Loaded에서 사라진 선택도 선택 화면에서 Space로 해제할 수 있게 유지합니다.
+    candidates.extend(
+        selection
+            .selected_threads
+            .iter()
+            .filter(|selected| !loaded.contains(&selected.thread_id))
+            .map(|selected| &selected.thread_id),
+    );
+    candidates.sort_by_key(|id| {
+        (
+            std::cmp::Reverse(threads.get(*id).map(|t| t.created_at).unwrap_or(i64::MAX)),
+            *id,
+        )
+    });
+    candidates
+}
+
 /// UI가 세션 조회 worker에 보내는 명령입니다. candidates=false이면 후보 목록을 조회하지 않습니다.
 struct Query {
     candidates: bool,
@@ -246,16 +279,6 @@ fn heading_lines(
             bold.fg(Color::Black)
                 .bg(if monitor { Color::Green } else { Color::Cyan }),
         ),
-        Span::raw("  "),
-        Span::styled("Tab", bold.fg(Color::Yellow)),
-        Span::raw(format!(
-            " → {}",
-            lang.text(if monitor {
-                Text::ToSelection
-            } else {
-                Text::ToMonitor
-            })
-        )),
         Span::styled(
             format!(
                 "  |  {}: {} · {}: {} · {}: {}",
@@ -516,6 +539,16 @@ fn session_row_lines(
         .into();
         summary.spans.splice(3..3, badge.spans);
     }
+    if !session.editable {
+        summary = mini_summary_line(
+            session.status,
+            context_summary(session.token_usage, 15),
+            session.checked,
+            if session.expanded { "▼" } else { "▶" },
+            width,
+            style,
+        );
+    }
     // 요약 끝의 빈 칸까지 채워 포커스 배경이 요약 줄 전체 폭을 덮도록 합니다.
     summary
         .spans
@@ -533,7 +566,7 @@ fn session_row_lines(
         width
     };
     if let Some(activity) = session.activity {
-        if !activity.summaries.is_empty() {
+        if !activity.summaries.is_empty() && session.editable {
             let width = width.saturating_sub(3);
             let mut labels = Vec::new();
             for (i, (label, _)) in activity.summaries.iter().enumerate() {
@@ -897,6 +930,109 @@ fn context_summary(observation: Option<&TokenUsageObservation>, width: usize) ->
     ])
 }
 
+/// 미니 목록은 제목 없이 상태와 Context 막대·비율을 우선 표시합니다.
+fn mini_summary_line(
+    status: &str,
+    context: Line<'static>,
+    checked: &str,
+    arrow: &str,
+    width: usize,
+    style: Style,
+) -> Line<'static> {
+    let icon = match status {
+        "Working" => "●",
+        "Ready" => "✓",
+        "Needs input" => "?",
+        "Error" => "×",
+        "Inactive" => "○",
+        "Unavailable" | "조회 불가" => "!",
+        "Stale" | "갱신 지연" => "~",
+        _ => "",
+    };
+    let status_width = 15.min(width.saturating_sub(1));
+    let show_time = width >= 42;
+    let context_width = width.saturating_sub(status_width + 2 + usize::from(show_time) * 9);
+    let mut spans = vec![
+        Span::styled(
+            fit(format!("{icon} {status}").trim_start(), status_width),
+            style,
+        ),
+        Span::raw(" "),
+    ];
+    // Context has a fixed 15-cell budget; clipping is only needed on very narrow terminals.
+    for span in context.spans {
+        spans.push(span);
+    }
+    let mut line = Line::from(spans);
+    // Preserve styled bar cells when clipping to the available Context budget.
+    let limit = status_width + 1 + context_width.min(15);
+    let mut used = 0;
+    for span in &mut line.spans {
+        let remaining = limit.saturating_sub(used);
+        let clipped = fit(&span.content, span.width().min(remaining));
+        used += Line::raw(&clipped).width();
+        span.content = clipped.into();
+    }
+    if show_time {
+        line.spans.push(Span::raw(format!(" {}", fit(checked, 8))));
+    }
+    line.spans.push(Span::raw(arrow.to_owned()));
+    line
+}
+
+fn mini_weekly_summary(
+    update: Option<&RateLimitUpdate>,
+    lang: Language,
+    now: DateTime<Utc>,
+) -> String {
+    let Some(update) = update else {
+        return weekly_lines(None, lang, now).join(" · ");
+    };
+    let Ok(limits) = &update.result else {
+        return weekly_lines(Some(update), lang, now).join(" · ");
+    };
+    let windows = limits.weekly_windows();
+    if windows.is_empty()
+        || (now - update.checked).num_seconds() > 90
+        || windows
+            .iter()
+            .any(|(_, w)| w.resets_at.is_some_and(|t| t <= now.timestamp()))
+    {
+        return weekly_lines(Some(update), lang, now).join(" · ");
+    }
+    let multiple = windows.len() > 1;
+    format!(
+        "{} {}",
+        lang.text(Text::Weekly),
+        windows
+            .into_iter()
+            .map(|(label, w)| {
+                let date = w
+                    .resets_at
+                    .and_then(|t| DateTime::from_timestamp(t, 0))
+                    .map(|t| t.with_timezone(&seoul()).format("%m/%d %H:%M").to_string())
+                    .unwrap_or_else(|| lang.text(Text::NotProvided).into());
+                format!(
+                    "{}{} {} {}%",
+                    if multiple {
+                        format!("{} ", clean(label))
+                    } else {
+                        String::new()
+                    },
+                    date,
+                    remaining_bar(w.remaining_percent() as u8, 10),
+                    w.remaining_percent()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(" · ")
+    )
+}
+
+fn mini_list_title(lang: Language, quota: &str) -> String {
+    format!("{} · {}", lang.text(Text::Monitor), quota)
+}
+
 /// 대상·상태·제목·Context·갱신 시각·펼침 표시를 같은 열 배치의 한 줄로 조합합니다.
 /// 헤더와 세션 행이 이 함수를 함께 사용해 열 정렬을 맞춥니다.
 fn summary_line(
@@ -1198,8 +1334,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
     let mut help = None;
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut focus_anchor: Option<String> = None;
-    let mut busy = false;
-    let mut next_refresh = Instant::now();
+    let mut refresh = crate::polling::Schedule::default();
     let mut connection_error = None;
     let mut notice = None;
     let mut expanded: Option<String> = None;
@@ -1207,8 +1342,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
     let page_step = std::cell::Cell::new(1usize);
     let mut token_usage = BTreeMap::new();
     let mut quota = None;
-    let mut quota_busy = false;
-    let mut next_quota_refresh = Instant::now();
+    let mut quota_refresh = crate::polling::Schedule::default();
     loop {
         // try_recv는 기다리지 않습니다. 결과가 없으면 바로 다음 UI 처리로 넘어갑니다.
         while let Ok(update) = history_results.try_recv() {
@@ -1239,26 +1373,24 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             }
         }
         // 1. 필요한 조회를 예약합니다. 결과 대기는 try_recv로 처리해 키 입력을 막지 않습니다.
-        if !quota_busy && Instant::now() >= next_quota_refresh {
+        if quota_refresh.ready(Instant::now()) {
             quota_commands.send(())?;
-            quota_busy = true;
+            quota_refresh.start();
         }
         while let Ok(update) = quota_results.try_recv() {
-            quota_busy = false;
-            next_quota_refresh = Instant::now() + Duration::from_secs(60);
+            quota_refresh.complete(Instant::now(), Duration::from_secs(60));
             quota = Some(update);
         }
-        if !busy && Instant::now() >= next_refresh {
+        if refresh.ready(Instant::now()) {
             commands.send(Query {
                 candidates: !monitor,
                 selected: selection.monitor_ids(),
             })?;
-            busy = true;
+            refresh.start();
         }
         // 2. 완료된 세션 조회를 메모리에 반영합니다. 선택은 이 단계에서 바꾸지 않습니다.
         while let Ok(update) = results.try_recv() {
-            busy = false;
-            next_refresh = Instant::now() + Duration::from_secs(5);
+            refresh.complete(Instant::now(), Duration::from_secs(5));
             connection_error = update.error;
             token_usage = update.token_usage;
             if let Some(ids) = update.loaded {
@@ -1290,20 +1422,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
         }
         let now = Utc::now();
         // 3. 필터는 후보의 표시 여부만 바꿉니다. 모니터 대상은 selection이 계속 보존합니다.
-        let mut candidates: Vec<_> = loaded
-            .iter()
-            .filter(|id| {
-                threads
-                    .get(*id)
-                    .is_none_or(|t| selection.list_filter.contains(t.created_at, now))
-            })
-            .collect();
-        candidates.sort_by_key(|id| {
-            (
-                std::cmp::Reverse(threads.get(*id).map(|t| t.created_at).unwrap_or(i64::MAX)),
-                *id,
-            )
-        });
+        let candidates = candidate_ids(&loaded, &threads, &selection, now);
         let tree_ids = if monitor {
             selection.monitor_ids()
         } else {
@@ -1386,7 +1505,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 selection.list_filter,
                 selection.selected_threads.len(),
                 outside,
-                busy,
+                refresh.busy(),
                 frame.area().width.saturating_sub(2) as usize,
             );
             let mut quota_lines: Vec<_> = weekly_lines(quota.as_ref(), lang, now)
@@ -1402,7 +1521,46 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 quota_lines.truncate(max_quota_lines - 1);
                 quota_lines.push(Line::raw(lang.text(Text::MoreUsage)));
             }
-            let mut footer = vec![Line::raw(lang.text(Text::HelpHint))];
+            if monitor {
+                heading_lines = wrap_styled_line(
+                    Line::from(vec![
+                        Span::styled(
+                            lang.text(Text::Monitor),
+                            Style::default()
+                                .fg(Color::Green)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::raw(format!(
+                            " · {}: {}{}",
+                            lang.text(Text::Selected),
+                            count,
+                            if refresh.busy() {
+                                format!(" · {}", lang.text(Text::Refreshing))
+                            } else {
+                                String::new()
+                            }
+                        )),
+                    ]),
+                    frame.area().width.saturating_sub(2) as usize,
+                );
+                quota_lines.clear();
+            }
+            let mut footer = if monitor {
+                wrapped_lines(
+                    lang.text(Text::MonitorGuide),
+                    frame.area().width as usize,
+                    0,
+                )
+            } else {
+                wrapped_lines(
+                    lang.text(Text::SelectionFooter),
+                    frame.area().width as usize,
+                    0,
+                )
+            };
+            if monitor {
+                footer.clear();
+            }
             if let Some(message) = notice {
                 footer.push(Line::styled(
                     lang.text(message),
@@ -1419,9 +1577,11 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 ));
             }
             let areas = Layout::vertical([
-                Constraint::Length(
-                    (2 + heading_lines.len() + quota_lines.len()).min(u16::MAX as usize) as u16,
-                ),
+                Constraint::Length(if monitor {
+                    0
+                } else {
+                    (2 + heading_lines.len() + quota_lines.len()).min(u16::MAX as usize) as u16
+                }),
                 Constraint::Min(2),
                 Constraint::Length(footer.len().min(u16::MAX as usize) as u16),
             ])
@@ -1440,7 +1600,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 .map(|row| {
                     let id = row.id.as_str();
                     let thread = threads.get(id);
-                    let title = if monitor {
+                    let title = if monitor || !loaded.contains(id) {
                         selection
                             .selected_threads
                             .iter()
@@ -1571,47 +1731,68 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             backfill_table_offset(&mut table_state, &row_heights, list_height);
             let table = Table::new(rows, [Constraint::Min(0)])
                 .header(
-                    Row::new([Cell::from(summary_line(
-                        Span::styled(
-                            format!("{} ", fit(lang.text(Text::Target), 4)),
-                            if monitor {
-                                Style::default().fg(Color::Gray)
-                            } else {
-                                Style::default()
+                    Row::new([Cell::from(if monitor {
+                        mini_summary_line(
+                            lang.text(Text::Status),
+                            Line::raw(fit("Context", 15)),
+                            lang.text(Text::Checked),
+                            " ",
+                            row_width,
+                            Style::default(),
+                        )
+                    } else {
+                        summary_line(
+                            Span::styled(
+                                format!("{} ", fit(lang.text(Text::Target), 4)),
+                                if monitor {
+                                    Style::default().fg(Color::Gray)
+                                } else {
+                                    Style::default()
+                                },
+                            ),
+                            lang.text(Text::Status),
+                            &{
+                                let title_width =
+                                    row_width.saturating_sub(30 + context_column_width(row_width));
+                                if title_width >= 16 {
+                                    format!(
+                                        "{}Model   ",
+                                        fit(lang.text(Text::Title), title_width - 8)
+                                    )
+                                } else {
+                                    lang.text(Text::Title).into()
+                                }
                             },
-                        ),
-                        lang.text(Text::Status),
-                        &{
-                            let title_width =
-                                row_width.saturating_sub(30 + context_column_width(row_width));
-                            if title_width >= 16 {
-                                format!("{}Model   ", fit(lang.text(Text::Title), title_width - 8))
-                            } else {
-                                lang.text(Text::Title).into()
-                            }
-                        },
-                        Line::raw(fit("Context", context_column_width(row_width))),
-                        (lang.text(Text::Checked), " "),
-                        row_width,
-                        Style::default(),
-                    ))])
+                            Line::raw(fit("Context", context_column_width(row_width))),
+                            (lang.text(Text::Checked), " "),
+                            row_width,
+                            Style::default(),
+                        )
+                    })])
                     .style(Style::default().fg(Color::Cyan)),
                 )
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
-                        .title(lang.text(if count == 0 {
-                            Text::Empty
-                        } else if monitor {
-                            Text::LockedTargets
+                        .title(if monitor {
+                            mini_list_title(lang, &mini_weekly_summary(quota.as_ref(), lang, now))
                         } else {
-                            Text::Threads
-                        }))
-                        .title_bottom(lang.text(if grouped {
-                            Text::GroupingOn
+                            lang.text(if count == 0 {
+                                Text::Empty
+                            } else {
+                                Text::Threads
+                            })
+                            .into()
+                        })
+                        .title_bottom(if monitor {
+                            lang.text(Text::MonitorGuide)
                         } else {
-                            Text::GroupingOff
-                        })),
+                            lang.text(if grouped {
+                                Text::GroupingOn
+                            } else {
+                                Text::GroupingOff
+                            })
+                        }),
                 );
             frame.render_stateful_widget(table, areas[1], &mut table_state);
             let visible = visible_session_count(&row_heights, table_state.offset(), list_height);
@@ -1662,7 +1843,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                     notice = None;
                     table_state.select(Some(0));
                     focus_anchor = None;
-                    next_refresh = Instant::now();
+                    refresh.request();
                     continue;
                 }
                 CloseAction::Unhandled => {}
@@ -1806,7 +1987,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         expanded = None;
                         table_state.select(Some(0));
                         focus_anchor = None;
-                        next_refresh = Instant::now();
+                        refresh.request();
                     }
                 }
                 KeyCode::Char('f' | 'ㄹ') if !monitor => {
@@ -1823,13 +2004,20 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 KeyCode::Char('r' | 'ㄱ') => {
                     activity.refresh();
                     logging::event("manual_refresh", json!({}));
-                    next_refresh = Instant::now();
-                    next_quota_refresh = Instant::now();
+                    refresh.request();
+                    quota_refresh.request();
                 }
                 // 모니터에서는 대상을 고정하고, 선택 화면에서만 메모리 선택을 변경합니다.
                 KeyCode::Char(' ') => {
                     if monitor {
                         notice = Some(Text::EditSelection);
+                    } else if let Some(id) = focused_id.as_deref().filter(|id| selection.has(id)) {
+                        selection.remove(id);
+                        notice = None;
+                        logging::event(
+                            "selection_toggle",
+                            json!({"thread_id":id.chars().take(128).collect::<String>(),"selected":false}),
+                        );
                     } else if let Some(t) = focused_id.as_ref().and_then(|id| threads.get(id)) {
                         selection.toggle(t);
                         notice = None;

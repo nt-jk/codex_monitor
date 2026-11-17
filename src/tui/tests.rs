@@ -1137,6 +1137,10 @@ fn weekly_uses_ten_cells_and_requested_label_in_both_languages() {
     };
     for lang in [Language::Kor, Language::Eng] {
         assert_eq!(
+            mini_weekly_summary(Some(&update), lang, now),
+            format!("{} 11/18 19:28 [█████████░] 89%", lang.text(Text::Weekly))
+        );
+        assert_eq!(
             weekly_lines(Some(&update), lang, now)[0],
             format!(
                 "{} | codex: [█████████░] 89% left (resets 7:28 PM on 18 Nov)",
@@ -1187,13 +1191,14 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
                 })
                 .unwrap();
             let cells = &terminal.backend().buffer().content;
-            assert_eq!(cells[1].symbol(), "✓");
-            assert_eq!(
-                cells[1].fg,
-                if editable { Color::Cyan } else { Color::Gray }
-            );
-            assert_eq!(cells[1].bg, Color::DarkGray);
-            // 대상 변경만 잠겼으므로 체크는 회색이어도 세션 상태 자체의 색상은 유지되어야 합니다.
+            if editable {
+                assert_eq!(cells[1].symbol(), "✓");
+                assert_eq!(cells[1].fg, Color::Cyan);
+            } else {
+                assert_eq!(cells[0].symbol(), "●");
+                assert_eq!(cells[0].fg, Color::Green);
+                assert_eq!(cells[0].bg, Color::DarkGray);
+            }
             assert_eq!(cells[5].fg, Color::Green);
         }
         assert!(lang.text(Text::SelectionLocked).contains("Space"));
@@ -1218,14 +1223,9 @@ fn heading_separates_title_and_keeps_mode_colors_and_tab_hint_when_wrapped() {
                 } else {
                     Text::Select
                 })));
-                assert!(text.contains(&format!(
-                    "Tab → {}",
-                    lang.text(if monitor {
-                        Text::ToSelection
-                    } else {
-                        Text::ToMonitor
-                    })
-                )));
+                assert!(!text.contains("Tab"));
+                assert!(lang.text(Text::SelectionFooter).contains("Tab"));
+                assert!(lang.text(Text::MonitorGuide).contains("Tab"));
                 assert!(text.contains(lang.text(Text::Refreshing)));
                 assert!(text.contains(lang.text(Text::Outside)));
                 if width == 118 {
@@ -1245,11 +1245,6 @@ fn heading_separates_title_and_keeps_mode_colors_and_tab_hint_when_wrapped() {
                 assert!(cells.iter().any(|cell| cell.bg
                     == if monitor { Color::Green } else { Color::Cyan }
                     && cell.fg == Color::Black));
-                assert!(
-                    cells
-                        .iter()
-                        .any(|cell| cell.symbol() == "T" && cell.fg == Color::Yellow)
-                );
                 assert_eq!(cells[cells.len() - width].symbol(), "W");
             }
         }
@@ -2097,5 +2092,127 @@ fn detail_context_budget_keeps_neighbors_visible_across_widths_and_heights() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn missing_selected_candidates_can_be_removed_without_metadata() {
+    let mut selection = Selection::default();
+    let t: Thread =
+        serde_json::from_value(json!({"id":"gone","createdAt":0,"status":{"type":"idle"}}))
+            .unwrap();
+    selection.toggle(&t);
+    selection.list_filter = Range::Today;
+    let loaded = HashSet::from(["new".to_owned()]);
+    let threads = BTreeMap::new();
+    let candidates = candidate_ids(&loaded, &threads, &selection, Utc::now());
+    assert_eq!(
+        candidates.iter().filter(|id| id.as_str() == "gone").count(),
+        1
+    );
+    let rows = crate::tree::display_rows(
+        &candidates
+            .iter()
+            .map(|id| (*id).clone())
+            .collect::<Vec<_>>(),
+        &threads,
+        &HashSet::new(),
+        true,
+    );
+    assert!(rows.iter().any(|row| row.id == "gone" && !row.reference));
+    assert!(!selection.has("new"));
+    selection.remove("gone");
+    assert!(
+        candidate_ids(&loaded, &threads, &selection, Utc::now())
+            .iter()
+            .all(|id| id.as_str() != "gone")
+    );
+}
+
+#[test]
+fn mini_summary_preserves_status_and_adapts_columns() {
+    for width in [32, 40, 59, 60, 80, 118] {
+        for (status, icon) in [
+            ("Working", "●"),
+            ("Ready", "✓"),
+            ("Needs input", "?"),
+            ("Error", "×"),
+            ("Inactive", "○"),
+            ("Unavailable", "!"),
+            ("Stale", "~"),
+        ] {
+            let line = mini_summary_line(
+                status,
+                Line::raw(fit("[█████░░] 72%", 15)),
+                "12:34:56",
+                "▶",
+                width,
+                Style::default(),
+            );
+            assert!(line.width() <= width);
+            let text = line.to_string();
+            assert!(text.starts_with(icon));
+            assert!(text.contains(status));
+            assert!(text.contains("[█████░░]"));
+            assert_eq!(text.contains("12:34:56"), width >= 42);
+            assert!(text.contains("72%"));
+        }
+    }
+}
+
+#[test]
+fn mini_rows_hide_activity_until_expanded() {
+    for lang in [Language::Kor, Language::Eng] {
+        for expanded in [false, true] {
+            let activity = crate::activity::View {
+                summaries: vec![("activity preview".into(), true)],
+                details: vec!["activity detail".into()],
+                ..Default::default()
+            };
+            let lines = session_row_lines(
+                SessionDisplay {
+                    id: "mini-id",
+                    title: "Title",
+                    status: "Working",
+                    checked: "12:34:56",
+                    detail: "detail body",
+                    settings: None,
+                    model_badge: None,
+                    activity: Some(&activity),
+                    detail_scroll: None,
+                    height_limit: usize::MAX,
+                    dimmed: false,
+                    selected: true,
+                    focused: true,
+                    editable: false,
+                    expanded,
+                    token_usage: None,
+                },
+                78,
+                lang,
+                Style::default().fg(Color::Green),
+            );
+            if expanded {
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.to_string().contains("mini-id"))
+                );
+            } else {
+                assert_eq!(lines.len(), 1);
+                assert!(!lines[0].to_string().contains("Title"));
+            }
+        }
+    }
+}
+
+#[test]
+fn mini_border_title_shows_mode_and_selection_count() {
+    for lang in [Language::Kor, Language::Eng] {
+        let title = mini_list_title(lang, "Weekly [██████░░░░] 60% · resets 18 Nov");
+        assert!(title.contains(lang.text(Text::Monitor)));
+        assert!(title.contains("[██████░░░░] 60%"));
+        assert!(title.contains("18 Nov"));
+        assert!(!title.contains("Tab"));
     }
 }

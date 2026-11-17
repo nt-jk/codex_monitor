@@ -54,6 +54,11 @@ impl Selection {
             });
         }
     }
+    /// 메타데이터가 없어도 사용자가 지정한 선택만 메모리에서 제거합니다.
+    pub fn remove(&mut self, id: &str) {
+        self.selected_threads
+            .retain(|selected| selected.thread_id != id);
+    }
     /// 화면 필터와 무관하게 선택된 모든 ID를 복제한 목록을 반환합니다.
     /// 복제한 String은 조회 worker로 소유권을 넘길 수 있습니다.
     pub fn monitor_ids(&self) -> Vec<String> {
@@ -122,7 +127,11 @@ mod tests {
         let restarted = Selection::default();
         assert!(restarted.monitor_ids().is_empty());
         assert_eq!(restarted.list_filter, Range::All);
-        state.toggle(&thread("chosen-a"));
+        state.remove("chosen-a");
         assert_eq!(state.monitor_ids(), ["chosen-b"]);
+        state.remove("missing-id");
+        assert_eq!(state.monitor_ids(), ["chosen-b"]);
+        state.remove("chosen-b");
+        assert!(state.monitor_ids().is_empty());
     }
 }

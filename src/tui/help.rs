@@ -170,6 +170,20 @@ fn content(lang: Language, coverage: &str, width: usize) -> Vec<Line<'static>> {
         Span::styled("[ ] ", Style::default().fg(Color::DarkGray)),
         Span::raw(lang.text(Text::HelpUnselected)),
     ]));
+    note(
+        &mut right,
+        if lang == Language::Kor {
+            "미니 목록은 상태·Context 막대와 %를 표시하고, 상단 테두리에 주간 한도 초기화 날짜·막대·%, 하단 테두리에 Tab/g/? 안내를 표시합니다. Enter로 모델·Effort·활동 상세를 펼칩니다. [✓]는 선택 대상, ✓ Ready는 준비 상태입니다."
+        } else {
+            "Mini rows show status and Context bar/percent; the top border shows weekly reset date/bar/percent; the bottom border shows Tab/g/?. Enter expands model, Effort and activity details. [✓] marks a target; ✓ Ready marks readiness."
+        },
+        column,
+    );
+    note(
+        &mut right,
+        "● Working · ✓ Ready · ? Needs input · × Error · ○ Inactive · ! Unavailable · ~ Stale",
+        column,
+    );
     for text in [
         lang.text(Text::SelectionLifetime),
         lang.text(Text::HelpLocked),

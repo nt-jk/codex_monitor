@@ -23,8 +23,8 @@ impl Language {
                 "Read-only monitor for selected Codex sessions.",
             ),
             Text::Select => ("세션 선택", "Session selection"),
-            Text::Monitor => ("모니터링", "Monitoring"),
-            Text::ToMonitor => ("모니터링으로 전환", "Switch to monitoring"),
+            Text::Monitor => ("미니 모니터링", "Mini monitoring"),
+            Text::ToMonitor => ("미니 모니터링으로 전환", "Switch to mini monitoring"),
             Text::ToSelection => ("세션 선택으로 전환", "Change session selection"),
             Text::Selected => ("선택", "selected"),
             Text::Target => ("대상", "Pick"),
@@ -57,12 +57,12 @@ impl Language {
             Text::SubSession => ("하위", "Sub"),
             Text::UnknownSession => ("구분 미상", "Unknown"),
             Text::SelectionGuide => (
-                "[ ] 제외  [✓] 대상 | Space 선택  Tab 모니터  Enter 상세 ▶/▼",
-                "[ ] excluded  [✓] monitored | Space: select  Tab: monitor  Enter: details ▶/▼",
+                "[ ] 제외  [✓] 대상 | Space 선택  Tab 미니 모니터  Enter 상세 ▶/▼",
+                "[ ] excluded  [✓] monitored | Space: select  Tab: mini monitor  Enter: details ▶/▼",
             ),
             Text::MonitorGuide => (
-                "선택한 세션만 표시합니다. Enter 상세 ▶/▼  Tab 대상 변경",
-                "Selected sessions only. Enter: details ▶/▼  Tab: change selection",
+                "Tab 선택  g 그룹 전환  ? 도움말",
+                "Tab: select  g: grouping  ?: help",
             ),
             Text::ChooseFirst => (
                 "선택한 세션이 없습니다. Space로 하나 이상 선택한 뒤 Tab을 누르세요.",
@@ -71,6 +71,10 @@ impl Language {
             Text::EditSelection => (
                 "모니터링 중에는 선택을 변경할 수 없습니다. Tab → 세션 선택 → Space로 변경하세요.",
                 "Selection is locked while monitoring. Press Tab, then Space to edit selection.",
+            ),
+            Text::SelectionFooter => (
+                "Tab 미니 모니터링  g 그룹 전환  ? 도움말",
+                "Tab: mini monitor  g: grouping  ?: help",
             ),
             Text::HelpHint => ("? 도움말", "? for help"),
             Text::HelpTitle => ("도움말", "Help"),
@@ -100,7 +104,10 @@ impl Language {
                 "Page through list / expanded details",
             ),
             Text::HelpOpenConversation => ("현재 세션의 대화 열기", "Open session conversation"),
-            Text::HelpRefresh => ("상태와 주간 한도 갱신", "Refresh status and weekly limits"),
+            Text::HelpRefresh => (
+                "상태와 주간 한도 갱신 (한도는 선택 화면에 표시)",
+                "Refresh status and weekly limits (limits shown in selection)",
+            ),
             Text::HelpPick => (
                 "대상 선택 / 해제 (선택 화면)",
                 "Select / deselect (selection screen)",
@@ -109,7 +116,10 @@ impl Language {
                 "기간 변경 (선택 화면)",
                 "Change date range (selection screen)",
             ),
-            Text::HelpSwitch => ("선택 / 모니터 화면 전환", "Switch selection / monitor"),
+            Text::HelpSwitch => (
+                "선택 / 미니 모니터 화면 전환",
+                "Switch selection / mini monitor",
+            ),
             Text::HelpBack => (
                 "대화 / 상세 닫기, 없으면 선택 화면",
                 "Close conversation / details, then selection",
@@ -248,6 +258,7 @@ pub enum Text {
     MainSession,
     SubSession,
     UnknownSession,
+    SelectionFooter,
     HelpHint,
     HelpTitle,
     HelpSubtitle,
