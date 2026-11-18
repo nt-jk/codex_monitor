@@ -435,15 +435,6 @@ fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) ->
     let effort = thread.reasoning_effort.as_deref();
     // 이 앱의 사용자 지정 팔레트입니다. xhigh/max는 서로 다른 RGB 주황, ultra는 밝은 보라입니다.
     // 새 단계가 생기거나 값이 없으면 알려진 단계로 추측하지 않고 기본색을 사용합니다.
-    let color = match effort {
-        Some("low") => Some(Color::White),
-        Some("medium") => Some(Color::Green),
-        Some("high") => Some(Color::Yellow),
-        Some("xhigh") => Some(Color::Rgb(255, 165, 0)),
-        Some("max") => Some(Color::Rgb(255, 95, 0)),
-        Some("ultra") => Some(Color::LightMagenta),
-        _ => None,
-    };
     let mut spans = vec![
         Span::raw(format!(
             "Model: {} / Effort: ",
@@ -456,7 +447,7 @@ fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) ->
         )),
         Span::styled(
             clean(effort.unwrap_or(lang.text(Text::NotProvided))),
-            color.map_or_else(Style::default, |color| Style::default().fg(color)),
+            effort_style(effort),
         ),
     ];
     // 메모리에 로드되지 않은 세션의 설정은 최근 저장값임을 표시합니다. resume 요청은 하지 않습니다.
@@ -468,6 +459,19 @@ fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) ->
         }));
     }
     Line::from(spans)
+}
+
+fn effort_style(effort: Option<&str>) -> Style {
+    let color = match effort {
+        Some("low") => Color::White,
+        Some("medium") => Color::Green,
+        Some("high") => Color::Yellow,
+        Some("xhigh") => Color::Rgb(255, 165, 0),
+        Some("max") => Color::Rgb(255, 95, 0),
+        Some("ultra") => Color::LightMagenta,
+        _ => return Style::default(),
+    };
+    Style::default().fg(color)
 }
 
 /// 목록에는 모델 계열 이름과 effort 색점만 표시합니다. 상세는 전체 값을 유지합니다.
@@ -497,22 +501,17 @@ fn model_badge(thread: Option<&Thread>, available: bool) -> Line<'static> {
     } else {
         model
     };
-    let (mark, color) = if !available {
-        ("?", Color::Gray)
+    let style = effort_style(thread.and_then(|t| t.reasoning_effort.as_deref()));
+    let (mark, style) = if !available {
+        ("?", Style::default().fg(Color::Gray))
+    } else if style.fg.is_some() {
+        ("●", style)
     } else {
-        match thread.and_then(|t| t.reasoning_effort.as_deref()) {
-            Some("low") => ("●", Color::White),
-            Some("medium") => ("●", Color::Green),
-            Some("high") => ("●", Color::Yellow),
-            Some("xhigh") => ("●", Color::Rgb(255, 165, 0)),
-            Some("max") => ("●", Color::Rgb(255, 95, 0)),
-            Some("ultra") => ("●", Color::LightMagenta),
-            _ => ("—", Color::Gray),
-        }
+        ("—", Style::default().fg(Color::Gray))
     };
     Line::from(vec![
         Span::styled(fit(&clean(name), 6), Style::default().fg(Color::Gray)),
-        Span::styled(mark.to_owned(), Style::default().fg(color)),
+        Span::styled(mark, style),
         Span::raw(" "),
     ])
 }
@@ -949,6 +948,89 @@ fn context_summary(observation: Option<&TokenUsageObservation>, width: usize) ->
 
 const MINI_STATUS_WIDTH: usize = 15;
 const MINI_MODEL_WIDTH: usize = 8;
+const VERTICAL_EXTRA_LINES: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Screen {
+    Selection,
+    Mini,
+    Vertical,
+}
+
+fn vertical_title(title: &str, width: usize, expanded: bool, style: Style) -> Line<'static> {
+    if width == 0 {
+        return Line::default();
+    }
+    Line::from(vec![
+        Span::styled(fit_title(title, width.saturating_sub(2)), style),
+        Span::raw(if width == 1 {
+            if expanded { "▼" } else { "▶" }
+        } else if expanded {
+            " ▼"
+        } else {
+            " ▶"
+        }),
+    ])
+}
+
+fn vertical_status(status: &str, checked: &str, width: usize, style: Style) -> Line<'static> {
+    let time_width = if width >= 24 { 9 } else { 0 };
+    let status_width = width - time_width;
+    let mut line = Line::styled(fit(&status_with_icon(status), status_width), style);
+    if time_width > 0 {
+        line.spans.push(Span::raw(format!(" {}", fit(checked, 8))));
+    }
+    line
+}
+
+fn vertical_settings(thread: Option<&Thread>, width: usize) -> Line<'static> {
+    let model = clean(thread.and_then(|t| t.model.as_deref()).unwrap_or("—"));
+    let effort = thread.and_then(|t| t.reasoning_effort.as_deref());
+    let effort_value = clean(effort.unwrap_or("—"));
+    let (model_label, divider) = if width >= 32 {
+        ("Model: ", "  Effort: ")
+    } else {
+        ("", " · ")
+    };
+    let available = width.saturating_sub(model_label.len() + divider.chars().count());
+    if available < 2 {
+        return Line::raw(fit_title(&model, width));
+    }
+    let effort_width = Span::raw(&effort_value).width().min(available / 2);
+    Line::from(vec![
+        Span::raw(model_label),
+        Span::raw(
+            fit_title(&model, available - effort_width)
+                .trim_end()
+                .to_owned(),
+        ),
+        Span::raw(divider),
+        Span::styled(fit_title(&effort_value, effort_width), effort_style(effort)),
+    ])
+}
+
+fn vertical_context(usage: Option<&TokenUsageObservation>, width: usize) -> Line<'static> {
+    if width < 22 {
+        return context_summary(usage, width);
+    }
+    let mut line = Line::raw("Context ");
+    line.spans.extend(context_summary(usage, width - 8).spans);
+    line
+}
+
+fn status_with_icon(status: &str) -> String {
+    let icon = match status {
+        "Working" => "●",
+        "Ready" => "✓",
+        "Needs input" => "?",
+        "Error" => "×",
+        "Inactive" => "○",
+        "Unavailable" | "조회 불가" => "!",
+        "Stale" | "갱신 지연" => "~",
+        _ => "",
+    };
+    format!("{icon} {status}").trim_start().to_owned()
+}
 
 fn mini_context_width(width: usize) -> usize {
     // Leave room for the gap after the status and the expand/fold marker.
@@ -980,19 +1062,9 @@ fn mini_summary_line(
     if width == 0 {
         return Line::default();
     }
-    let icon = match status {
-        "Working" => "●",
-        "Ready" => "✓",
-        "Needs input" => "?",
-        "Error" => "×",
-        "Inactive" => "○",
-        "Unavailable" | "조회 불가" => "!",
-        "Stale" | "갱신 지연" => "~",
-        _ => "",
-    };
     let status_width = MINI_STATUS_WIDTH.min(width - 1);
     let mut line = Line::from(Span::styled(
-        fit(format!("{icon} {status}").trim_start(), status_width),
+        fit(&status_with_icon(status), status_width),
         style,
     ));
     if width > MINI_STATUS_WIDTH + 1 {
@@ -1390,7 +1462,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
     let mut observations: BTreeMap<String, Observation> = BTreeMap::new();
     let mut threads: BTreeMap<String, Thread> = BTreeMap::new();
     let mut loaded = HashSet::new();
-    let mut monitor = false;
+    let mut screen = Screen::Selection;
     let mut collapsed = HashSet::new();
     let mut grouped = false;
     let mut help = None;
@@ -1406,6 +1478,8 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
     let mut quota = None;
     let mut quota_refresh = crate::polling::Schedule::default();
     loop {
+        let monitor = screen != Screen::Selection;
+        let vertical = screen == Screen::Vertical;
         // try_recv는 기다리지 않습니다. 결과가 없으면 바로 다음 UI 처리로 넘어갑니다.
         while let Ok(update) = history_results.try_recv() {
             // as_mut는 현재 View를 수정할 수 있게 빌리고, filter는 세대가 같은 응답만 통과시킵니다.
@@ -1656,10 +1730,17 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             );
             let row_width = areas[1].width.saturating_sub(2) as usize;
             let list_height = areas[1].height.saturating_sub(3) as usize;
+            let separator = (vertical && count > 1 && list_height > 1 + VERTICAL_EXTRA_LINES)
+                .then(|| Line::styled("─".repeat(row_width), Style::default().fg(Color::DarkGray)));
+            let detail_limit = detail_height_budget(list_height, count)
+                .saturating_sub(if vertical { VERTICAL_EXTRA_LINES } else { 0 })
+                .saturating_sub(usize::from(separator.is_some()));
             let mut row_heights = Vec::new();
             let rows: Vec<_> = tree_rows
                 .iter()
-                .map(|row| {
+                .enumerate()
+                .map(|(index, row)| {
+                    let separator = separator.as_ref().filter(|_| index + 1 < count);
                     let id = row.id.as_str();
                     let thread = threads.get(id);
                     let title = if monitor || !loaded.contains(id) {
@@ -1690,18 +1771,30 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         } else {
                             ""
                         };
-                        row_heights.push(1);
-                        return Row::new([Cell::from(Line::raw(fit_title(
-                            &format!("                 {} [{label}{note}]", clean(&title)),
-                            row_width,
-                        )))])
-                        .style(Style::default().fg(Color::Gray).bg(
-                            if focused_row.is_some_and(|r| r.id == row.id) {
-                                Color::DarkGray
+                        let title = clean(&title);
+                        let reference = if vertical {
+                            let label = if lang == Language::Kor {
+                                "참고"
                             } else {
-                                Color::Reset
-                            },
-                        ));
+                                "Ref"
+                            };
+                            format!("[{label}{note}] {title}")
+                        } else {
+                            format!("                 {title} [{label}{note}]")
+                        };
+                        let mut lines = vec![Line::styled(
+                            fit_title(&reference, row_width),
+                            Style::default().fg(Color::Gray).bg(
+                                if focused_row.is_some_and(|r| r.id == row.id) {
+                                    Color::DarkGray
+                                } else {
+                                    Color::Reset
+                                },
+                            ),
+                        )];
+                        lines.extend(separator.cloned());
+                        row_heights.push(lines.len());
+                        return row_from_lines(lines);
                     }
                     let observation = observations.get(id);
                     let stale = observation
@@ -1751,41 +1844,65 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                     }
                     .add_modifier(Modifier::BOLD);
                     let extra = activity.view(id, thread, error.is_none() && !stale, lang);
+                    let focused = focused_id.as_deref() == Some(id);
+                    let is_expanded = expanded.as_deref() == Some(id);
+                    let usage = if error.is_none() && !stale {
+                        token_usage.get(id)
+                    } else {
+                        None
+                    };
+                    let status = match status {
+                        "Unavailable" => lang.text(Text::Unavailable),
+                        "Stale" => lang.text(Text::Stale),
+                        _ => status,
+                    };
                     let mut lines = session_row_lines(
                         SessionDisplay {
                             id,
                             title: &title,
                             model_badge: Some(model_badge(thread, error.is_none() && !stale)),
                             activity: Some(&extra),
-                            detail_scroll: (expanded.as_deref() == Some(id))
-                                .then_some(&detail_scroll),
-                            height_limit: detail_height_budget(list_height, count),
+                            detail_scroll: is_expanded.then_some(&detail_scroll),
+                            height_limit: detail_limit,
                             dimmed: thread
                                 .and_then(Thread::parent_id)
                                 .is_some_and(|parent| !tree_ids.iter().any(|id| id == parent)),
-                            status: match status {
-                                "Unavailable" => lang.text(Text::Unavailable),
-                                "Stale" => lang.text(Text::Stale),
-                                _ => status,
-                            },
+                            status,
                             checked: &checked,
                             detail: &detail,
                             settings,
                             selected: selection.has(id),
-                            focused: focused_id.as_deref() == Some(id),
+                            focused,
                             editable: !monitor,
-                            expanded: expanded.as_deref() == Some(id),
-                            token_usage: if error.is_none() && !stale {
-                                token_usage.get(id)
-                            } else {
-                                None
-                            },
+                            expanded: is_expanded,
+                            token_usage: usage,
                         },
                         row_width,
                         lang,
                         style,
                     );
-                    lines.truncate(list_height.max(1));
+                    if vertical {
+                        let highlight = lines[0].style;
+                        lines[0] =
+                            vertical_title(&clean(&title), row_width, is_expanded, highlight);
+                        lines.splice(
+                            1..1,
+                            [
+                                vertical_status(status, &checked, row_width, style),
+                                vertical_settings(
+                                    thread.filter(|_| error.is_none() && !stale),
+                                    row_width,
+                                ),
+                                vertical_context(usage, row_width),
+                            ],
+                        );
+                    }
+                    lines.truncate(
+                        list_height
+                            .saturating_sub(usize::from(separator.is_some()))
+                            .max(1),
+                    );
+                    lines.extend(separator.cloned());
                     row_heights.push(lines.len());
                     row_from_lines(lines)
                 })
@@ -1793,7 +1910,12 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             backfill_table_offset(&mut table_state, &row_heights, list_height);
             let table = Table::new(rows, [Constraint::Min(0)])
                 .header(
-                    Row::new([Cell::from(if monitor {
+                    Row::new([Cell::from(if vertical {
+                        Line::raw(fit_title(
+                            &mini_weekly_summary(quota.as_ref(), lang, now),
+                            row_width,
+                        ))
+                    } else if monitor {
                         mini_summary_header(lang, row_width)
                     } else {
                         summary_line(
@@ -1829,7 +1951,9 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
-                        .title(if monitor {
+                        .title(if vertical {
+                            lang.text(Text::Vertical).into()
+                        } else if monitor {
                             mini_list_title(lang, &mini_weekly_summary(quota.as_ref(), lang, now))
                         } else {
                             lang.text(if count == 0 {
@@ -1839,7 +1963,9 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                             })
                             .into()
                         })
-                        .title_bottom(if monitor {
+                        .title_bottom(if vertical {
+                            lang.text(Text::VerticalGuide)
+                        } else if monitor {
                             lang.text(Text::MonitorGuide)
                         } else {
                             lang.text(if grouped {
@@ -1852,9 +1978,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             frame.render_stateful_widget(table, areas[1], &mut table_state);
             let visible = visible_session_count(&row_heights, table_state.offset(), list_height);
             page_step.set(if expanded.is_some() {
-                detail_height_budget(list_height, count)
-                    .saturating_sub(2)
-                    .max(1)
+                detail_limit.saturating_sub(2).max(1)
             } else {
                 visible
             });
@@ -1894,7 +2018,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 CloseAction::Handled => continue,
                 CloseAction::Selection => {
                     logging::event("screen", json!({"mode":"selection"}));
-                    monitor = false;
+                    screen = Screen::Selection;
                     notice = None;
                     table_state.select(Some(0));
                     focus_anchor = None;
@@ -2028,21 +2152,38 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         }
                     }
                 }
-                KeyCode::Tab => {
+                KeyCode::Tab | KeyCode::Char('v' | 'ㅍ') => {
                     if !monitor && selection.selected_threads.is_empty() {
                         notice = Some(Text::ChooseFirst);
                         logging::event("monitor_blocked", json!({"reason":"no_selection"}));
                     } else {
-                        monitor = !monitor;
+                        let next = if key.code == KeyCode::Tab {
+                            if monitor {
+                                Screen::Selection
+                            } else {
+                                Screen::Mini
+                            }
+                        } else if vertical {
+                            Screen::Mini
+                        } else {
+                            Screen::Vertical
+                        };
                         logging::event(
                             "screen",
-                            json!({"mode":if monitor {"monitor"} else {"selection"}}),
+                            json!({"mode":match next {
+                                Screen::Selection => "selection",
+                                Screen::Mini => "monitor",
+                                Screen::Vertical => "vertical",
+                            }}),
                         );
+                        screen = next;
                         notice = None;
-                        expanded = None;
-                        table_state.select(Some(0));
-                        focus_anchor = None;
-                        refresh.request();
+                        if !monitor || next == Screen::Selection {
+                            expanded = None;
+                            table_state.select(Some(0));
+                            focus_anchor = None;
+                            refresh.request();
+                        }
                     }
                 }
                 KeyCode::Char('f' | 'ㄹ') if !monitor => {

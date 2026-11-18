@@ -2207,6 +2207,59 @@ fn mini_summary_preserves_status_and_adapts_columns() {
 }
 
 #[test]
+fn vertical_rows_fit_narrow_terminals() {
+    let thread: Thread = serde_json::from_value(json!({
+        "id": "vertical-settings", "createdAt": 0, "status": {"type": "idle"},
+        "model": "gpt-6.2-astra", "reasoningEffort": "xhigh",
+    }))
+    .unwrap();
+    let usage = TokenUsageObservation {
+        usage: crate::usage::ThreadTokenUsage {
+            model_context_window: Some(112_000),
+            last: crate::usage::TokenUsageBreakdown {
+                input_tokens: 32_000,
+                output_tokens: 1_000,
+                total_tokens: Some(33_000),
+            },
+        },
+        received: Utc::now(),
+        source: TokenUsageSource::Notification,
+    };
+    let emoji = "👩‍💻";
+    let title = format!("한{emoji} 길게 표시되는 세션 제목 모니터링 검증용");
+    assert_eq!(
+        vertical_title(&title, 6, false, Style::default()).to_string(),
+        "한…  ▶"
+    );
+    for width in [0, 1, 2, 8, 20, 29, 30, 42] {
+        let heading = vertical_title(&title, width, true, Style::default());
+        let status = vertical_status("Needs input", "12:34:56", width, Style::default());
+        let settings = vertical_settings(Some(&thread), width);
+        let context = vertical_context(Some(&usage), width);
+        assert_eq!(heading.width(), width);
+        assert_eq!(status.width(), width);
+        assert!(settings.width() <= width);
+        assert_eq!(context.width(), width);
+        let context = context.to_string();
+        assert_eq!(context.contains("79%"), width >= 3);
+        assert_eq!(context.contains("[██████░]"), width >= 13);
+        let status = status.to_string();
+        assert_eq!(status.contains("12:34:56"), width >= 24);
+        if width >= 20 {
+            assert!(status.starts_with("? Needs input"));
+            assert!(heading.to_string().contains(emoji));
+            assert!(heading.to_string().ends_with(" ▼"));
+            let effort = settings.spans.last().unwrap();
+            assert_eq!(effort.content, "xhigh");
+            assert_eq!(effort.style.fg, Some(Color::Rgb(255, 165, 0)));
+        }
+        if width >= 42 {
+            assert_eq!(settings.to_string(), "Model: gpt-6.2-astra  Effort: xhigh");
+        }
+    }
+}
+
+#[test]
 fn mini_rows_hide_activity_until_expanded() {
     for lang in [Language::Kor, Language::Eng] {
         for expanded in [false, true] {
