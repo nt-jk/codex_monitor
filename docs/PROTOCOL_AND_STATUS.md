@@ -127,6 +127,8 @@ Rust TUI / Rust API layer
 
 thread/read의 선택적 model/reasoningEffort를 상세에 표시한다. Loaded는 현재 설정, notLoaded는 최근 저장 설정이며 per-turn execution telemetry가 아니다. 값 누락은 미제공, 메타데이터 오류/지연은 확인 불가로 표시한다. CLI JSON에는 새 필드를 직렬화하지 않는다.
 
+미니 모니터링의 제목은 기존 `thread/read {threadId, includeTurns:false}` 응답의 최신 `thread.name`과 `thread.preview`를 사용한다. 둘 다 비어 있으면 기존 서브에이전트 식별 정보 또는 Thread ID를 사용한다. 조회가 실패하면 마지막으로 성공한 메타데이터와 조회 오류 표시를 유지한다. 제목 갱신으로 인한 추가 요청이나 Codex 상태 변경은 없다.
+
 thread/turns/list를 조회 허용 목록에 추가했다. threadId/cursor/limit:20/sortDirection:desc/itemsView:full을 전송하고 data[].items 및 nextCursor를 읽는다. 별도 연결로 요청하고 서버/형식 오류는 그대로 화면에 표시한다. includeTurns:true/resume/구독/상태 변경/파일 직접 읽기 폴백을 추가하지 않는다. 대화는 메모리에만 보관하고 진단 로그에는 본문을 넣지 않는다. 조회는 디스크 이력을 읽는 I/O를 유발할 수 있으며 서버 내부 무변경을 파일 감사로 보장한 것은 아니다.
 
 ## 2026-11-13 입력·추가 대기 누락 조사 (구현 변경 아님)

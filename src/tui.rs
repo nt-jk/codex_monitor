@@ -477,12 +477,25 @@ fn model_badge(thread: Option<&Thread>, available: bool) -> Line<'static> {
     } else {
         "?"
     };
-    let name = match model {
-        "gpt-6-sol" | "gpt-6.1-sol" => "Sol",
-        "gpt-6-astra" => "Astra",
-        "gpt-6.1-terra" => "Terra",
-        "gpt-6-luna" => "Luna",
-        _ => model.strip_prefix("gpt-").unwrap_or(model),
+    let name = if let Some(gpt_name) = model.strip_prefix("gpt-") {
+        match gpt_name.split_once('-') {
+            Some((version, family))
+                if version.split('.').all(|part| {
+                    !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+                }) =>
+            {
+                match family {
+                    "sol" => "Sol",
+                    "astra" => "Astra",
+                    "terra" => "Terra",
+                    "luna" => "Luna",
+                    _ => gpt_name,
+                }
+            }
+            _ => gpt_name,
+        }
+    } else {
+        model
     };
     let (mark, color) = if !available {
         ("?", Color::Gray)

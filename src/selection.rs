@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 pub struct Selected {
-    // 표시 이름(label)은 선택 시점의 제목이며 실행 중에만 유지합니다.
+    // 비어 있으면 조회된 현재 제목을 사용합니다. 명시한 별칭은 실행 중에만 유지합니다.
     pub thread_id: String,
     pub label: String,
 }
@@ -42,7 +42,7 @@ impl Selection {
     pub fn has(&self, id: &str) -> bool {
         self.selected_threads.iter().any(|s| s.thread_id == id)
     }
-    /// 선택된 ID면 제거하고, 아니면 ID와 현재 제목을 메모리 목록에 추가합니다.
+    /// 선택된 ID면 제거하고, 아니면 별칭 없이 ID를 메모리 목록에 추가합니다.
     /// `&mut self`는 이 메서드가 선택 상태를 바꾼다는 뜻이며 디스크에는 저장하지 않습니다.
     pub fn toggle(&mut self, thread: &Thread) {
         if self.has(&thread.id) {
@@ -50,7 +50,7 @@ impl Selection {
         } else {
             self.selected_threads.push(Selected {
                 thread_id: thread.id.clone(),
-                label: thread.title().into_owned(),
+                label: String::new(),
             });
         }
     }
@@ -105,6 +105,19 @@ mod tests {
         assert_eq!(selected.label, "  ");
         selected.label = "사용자 별칭".into();
         assert_eq!(selected.title(Some(&t)), "사용자 별칭");
+    }
+    #[test]
+    fn selected_title_follows_refreshed_metadata() {
+        let mut selection = Selection::default();
+        let mut thread = thread("chosen");
+        thread.preview = "첫 메시지".into();
+        selection.toggle(&thread);
+        let selected = &selection.selected_threads[0];
+        assert_eq!(selected.title(Some(&thread)), "첫 메시지");
+
+        thread.name = Some("갱신된 제목".into());
+        assert_eq!(selected.title(Some(&thread)), "갱신된 제목");
+        assert_eq!(selection.monitor_ids(), ["chosen"]);
     }
     #[test]
     /// 필터 변경·조회 누락·새 세션 발견에도 명시적 선택이 유지되며 새 실행에서 초기화되는지 검증합니다.

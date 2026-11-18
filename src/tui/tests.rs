@@ -1766,6 +1766,8 @@ fn model_family_badge_uses_aligned_names_and_effort_colors() {
     for (model, effort, name, color) in [
         ("gpt-6.1-sol", "medium", "Sol", Color::Green),
         ("gpt-6-astra", "ultra", "Astra", Color::LightMagenta),
+        ("gpt-6.2-sol", "medium", "Sol", Color::Green),
+        ("gpt-6.2-astra", "ultra", "Astra", Color::LightMagenta),
     ] {
         let thread:Thread=serde_json::from_value(json!({"id":"t","createdAt":0,"status":{"type":"idle"},"model":model,"reasoningEffort":effort})).unwrap();
         let badge = model_badge(Some(&thread), true);
