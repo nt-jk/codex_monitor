@@ -512,43 +512,47 @@ fn session_row_lines(
     lang: Language,
     style: Style,
 ) -> Vec<Line<'static>> {
-    let mut summary = summary_line(
-        selection_marker(session.selected, session.editable),
-        session.status,
-        &clean(session.title),
-        context_summary(session.token_usage, context_column_width(width)),
-        (session.checked, if session.expanded { "▼" } else { "▶" }),
-        width,
-        style,
-    );
     // 부모가 현재 대상 목록 밖인 하위는 제목만 약하게 표시합니다.
     // 포커스 배경 위에서는 대비를 높이고 상태/Context/체크 색은 보존합니다.
-    if session.dimmed {
-        summary.spans[2].style = Style::default().fg(if session.focused {
+    let title_style = if session.dimmed {
+        Style::default().fg(if session.focused {
             Color::Gray
         } else {
             Color::DarkGray
-        });
-    }
-    let title_width = width.saturating_sub(30 + context_column_width(width));
-    if let Some(badge) = session.model_badge.filter(|b| title_width >= b.width() + 8) {
-        summary.spans[2].content = format!(
-            " {} ",
-            fit(&clean(session.title), title_width - badge.width())
-        )
-        .into();
-        summary.spans.splice(3..3, badge.spans);
-    }
-    if !session.editable {
-        summary = mini_summary_line(
+        })
+    } else {
+        Style::default()
+    };
+    let title = clean(session.title);
+    let checked = (session.checked, if session.expanded { "▼" } else { "▶" });
+    let mut summary = if session.editable {
+        let context = context_summary(session.token_usage, context_column_width(width));
+        let title_width = width.saturating_sub(30 + context.width());
+        let badge = session.model_badge.filter(|b| title_width >= b.width() + 8);
+        let title_width = title_width - badge.as_ref().map_or(0, Line::width);
+        let mut line = summary_line(
+            selection_marker(session.selected, true),
             session.status,
-            context_summary(session.token_usage, 15),
-            session.checked,
-            if session.expanded { "▼" } else { "▶" },
-            width,
+            Span::styled(format!(" {} ", fit_title(&title, title_width)), title_style),
+            context,
+            checked,
             style,
         );
-    }
+        if let Some(badge) = badge {
+            line.spans.splice(3..3, badge.spans);
+        }
+        line
+    } else {
+        mini_summary_line(
+            session.status,
+            context_summary(session.token_usage, mini_context_width(width)),
+            session.model_badge,
+            Span::styled(title, title_style),
+            checked,
+            width,
+            style,
+        )
+    };
     // 요약 끝의 빈 칸까지 채워 포커스 배경이 요약 줄 전체 폭을 덮도록 합니다.
     summary
         .spans
@@ -930,15 +934,39 @@ fn context_summary(observation: Option<&TokenUsageObservation>, width: usize) ->
     ])
 }
 
-/// 미니 목록은 제목 없이 상태와 Context 막대·비율을 우선 표시합니다.
+const MINI_STATUS_WIDTH: usize = 15;
+const MINI_MODEL_WIDTH: usize = 8;
+
+fn mini_context_width(width: usize) -> usize {
+    // Leave room for the gap after the status and the expand/fold marker.
+    width.saturating_sub(MINI_STATUS_WIDTH + 2).min(15)
+}
+
+fn mini_summary_header(lang: Language, width: usize) -> Line<'static> {
+    mini_summary_line(
+        lang.text(Text::Status),
+        Line::raw(fit("Context", mini_context_width(width))),
+        Some(Line::raw(fit(lang.text(Text::Model), MINI_MODEL_WIDTH))),
+        Span::raw(lang.text(Text::Title)),
+        (lang.text(Text::Checked), " "),
+        width,
+        Style::default(),
+    )
+}
+
+/// 미니 목록은 상태와 Context를 우선하고 갱신 열을 오른쪽 끝에 고정합니다.
 fn mini_summary_line(
     status: &str,
     context: Line<'static>,
-    checked: &str,
-    arrow: &str,
+    model: Option<Line<'static>>,
+    mut title: Span<'static>,
+    (checked, arrow): (&str, &str),
     width: usize,
     style: Style,
 ) -> Line<'static> {
+    if width == 0 {
+        return Line::default();
+    }
     let icon = match status {
         "Working" => "●",
         "Ready" => "✓",
@@ -949,35 +977,64 @@ fn mini_summary_line(
         "Stale" | "갱신 지연" => "~",
         _ => "",
     };
-    let status_width = 15.min(width.saturating_sub(1));
-    let show_time = width >= 42;
-    let context_width = width.saturating_sub(status_width + 2 + usize::from(show_time) * 9);
-    let mut spans = vec![
-        Span::styled(
-            fit(format!("{icon} {status}").trim_start(), status_width),
-            style,
-        ),
-        Span::raw(" "),
-    ];
-    // Context has a fixed 15-cell budget; clipping is only needed on very narrow terminals.
-    for span in context.spans {
-        spans.push(span);
+    let status_width = MINI_STATUS_WIDTH.min(width - 1);
+    let mut line = Line::from(Span::styled(
+        fit(format!("{icon} {status}").trim_start(), status_width),
+        style,
+    ));
+    if width > MINI_STATUS_WIDTH + 1 {
+        line.spans.push(Span::raw(" "));
+        line.spans.extend(context.spans);
     }
-    let mut line = Line::from(spans);
-    // Preserve styled bar cells when clipping to the available Context budget.
-    let limit = status_width + 1 + context_width.min(15);
-    let mut used = 0;
-    for span in &mut line.spans {
-        let remaining = limit.saturating_sub(used);
-        let clipped = fit(&span.content, span.width().min(remaining));
-        used += Line::raw(&clipped).width();
-        span.content = clipped.into();
+    if width >= 59 {
+        line.spans.push(Span::raw(" "));
+        let badge = model.unwrap_or_default();
+        let padding = MINI_MODEL_WIDTH.saturating_sub(badge.width());
+        line.spans.extend(badge.spans);
+        line.spans.push(Span::raw(" ".repeat(padding)));
     }
-    if show_time {
-        line.spans.push(Span::raw(format!(" {}", fit(checked, 8))));
+    let time_width = if width >= 42 { 8 } else { 0 };
+    let trailer_start = width - time_width - 1;
+    if width >= 50 {
+        line.spans.push(Span::raw(" "));
+        // Reserve a gap before the timestamp, even when the title fills its column.
+        let title_width = trailer_start.saturating_sub(line.width() + 1);
+        title.content = fit_title(&title.content, title_width).into();
+        line.spans.push(title);
+    }
+    line.spans.push(Span::raw(
+        " ".repeat(trailer_start.saturating_sub(line.width())),
+    ));
+    if time_width > 0 {
+        line.spans.push(Span::raw(fit(checked, time_width)));
     }
     line.spans.push(Span::raw(arrow.to_owned()));
     line
+}
+
+/// Fit a title to its column without splitting a grapheme at the ellipsis.
+fn fit_title(title: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    let span = Span::raw(title);
+    let mut fitted = if span.width() <= width {
+        title.to_owned()
+    } else {
+        let mut shortened = String::new();
+        let mut remaining = width - 1;
+        for grapheme in span.styled_graphemes(Style::default()) {
+            let size = Span::raw(grapheme.symbol).width();
+            if size > remaining {
+                break;
+            }
+            shortened.push_str(grapheme.symbol);
+            remaining -= size;
+        }
+        format!("{}…", shortened.trim_end())
+    };
+    fitted.push_str(&" ".repeat(width.saturating_sub(Span::raw(&fitted).width())));
+    fitted
 }
 
 fn mini_weekly_summary(
@@ -1038,20 +1095,12 @@ fn mini_list_title(lang: Language, quota: &str) -> String {
 fn summary_line(
     target: Span<'static>,
     status: &str,
-    title: &str,
+    title: Span<'static>,
     context: Line<'static>,
     trailing: (&str, &str),
-    width: usize,
     style: Style,
 ) -> Line<'static> {
-    let mut spans = vec![
-        target,
-        Span::styled(fit(status, 12), style),
-        Span::raw(format!(
-            " {} ",
-            fit(title, width.saturating_sub(30 + context.width()))
-        )),
-    ];
+    let mut spans = vec![target, Span::styled(fit(status, 12), style), title];
     spans.extend(context.spans);
     spans.push(Span::raw(format!(" {} {}", fit(trailing.0, 8), trailing.1)));
     Line::from(spans)
@@ -1629,7 +1678,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                             ""
                         };
                         row_heights.push(1);
-                        return Row::new([Cell::from(Line::raw(fit(
+                        return Row::new([Cell::from(Line::raw(fit_title(
                             &format!("                 {} [{label}{note}]", clean(&title)),
                             row_width,
                         )))])
@@ -1732,14 +1781,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             let table = Table::new(rows, [Constraint::Min(0)])
                 .header(
                     Row::new([Cell::from(if monitor {
-                        mini_summary_line(
-                            lang.text(Text::Status),
-                            Line::raw(fit("Context", 15)),
-                            lang.text(Text::Checked),
-                            " ",
-                            row_width,
-                            Style::default(),
-                        )
+                        mini_summary_header(lang, row_width)
                     } else {
                         summary_line(
                             Span::styled(
@@ -1751,21 +1793,21 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                                 },
                             ),
                             lang.text(Text::Status),
-                            &{
+                            {
                                 let title_width =
                                     row_width.saturating_sub(30 + context_column_width(row_width));
-                                if title_width >= 16 {
+                                let title = if title_width >= 16 {
                                     format!(
                                         "{}Model   ",
                                         fit(lang.text(Text::Title), title_width - 8)
                                     )
                                 } else {
-                                    lang.text(Text::Title).into()
-                                }
+                                    fit(lang.text(Text::Title), title_width)
+                                };
+                                Span::raw(format!(" {title} "))
                             },
                             Line::raw(fit("Context", context_column_width(row_width))),
                             (lang.text(Text::Checked), " "),
-                            row_width,
                             Style::default(),
                         )
                     })])

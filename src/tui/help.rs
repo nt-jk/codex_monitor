@@ -173,9 +173,9 @@ fn content(lang: Language, coverage: &str, width: usize) -> Vec<Line<'static>> {
     note(
         &mut right,
         if lang == Language::Kor {
-            "미니 목록은 상태·Context 막대와 %를 표시하고, 상단 테두리에 주간 한도 초기화 날짜·막대·%, 하단 테두리에 Tab/g/? 안내를 표시합니다. Enter로 모델·Effort·활동 상세를 펼칩니다. [✓]는 선택 대상, ✓ Ready는 준비 상태입니다."
+            "미니 목록은 상태·Context·모델·제목·갱신 순입니다. 모델 옆 ● 색은 Effort를 나타냅니다. 저·중·고 단계는 흰색(low)·초록(medium)·노랑(high), xhigh·max는 두 주황, ultra는 보라입니다. Enter로 전체 모델명·Effort 값·활동을 확인합니다. 상단 테두리에는 주간 한도, 하단에는 Tab/g/? 안내가 있습니다."
         } else {
-            "Mini rows show status and Context bar/percent; the top border shows weekly reset date/bar/percent; the bottom border shows Tab/g/?. Enter expands model, Effort and activity details. [✓] marks a target; ✓ Ready marks readiness."
+            "Mini columns are Status, Context, Model, Title and Updated. The ● next to the model shows Effort by color. Low is white, medium green, high yellow, xhigh and max shades of orange, and ultra magenta. Enter shows the full model name, Effort and activity. Weekly limits appear on the top border and Tab/g/? on the bottom."
         },
         column,
     );

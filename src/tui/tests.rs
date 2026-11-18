@@ -1022,10 +1022,12 @@ fn context_header_is_between_title_and_updated_in_both_languages() {
         let header = summary_line(
             Span::raw(format!("{} ", fit(lang.text(Text::Target), 4))),
             lang.text(Text::Status),
-            lang.text(Text::Title),
+            Span::raw(format!(
+                " {} ",
+                fit(lang.text(Text::Title), 118 - 30 - context_column_width(118))
+            )),
             Line::raw(fit("Context", context_column_width(118))),
             (lang.text(Text::Checked), " "),
-            118,
             Style::default(),
         )
         .to_string();
@@ -1061,7 +1063,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
                     activity: None,
                     dimmed: false,
                     id: "hidden-thread-id",
-                    title: "Title",
+                    title: "길이가 긴 한글 제목은 세션 선택 목록의 가용 폭에 맞춰 말줄임 표시로 끝나고 컨텍스트와 갱신 시각은 원래 열에 표시됩니다",
                     status: "Ready",
                     checked: "15:13:37",
                     detail: "hidden-detail",
@@ -1091,6 +1093,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
             assert!(text.contains("[✓]"));
             assert!(!text.contains("[x]"));
             assert!(text.ends_with("15:13:37 ▶"), "width {width}: {text}");
+            assert_eq!(text.contains('…'), width > 37, "width {width}: {text}");
             assert!(!text.contains("hidden-"));
             if width >= 60 {
                 assert!(text.contains("[████░░░]"));
@@ -1769,13 +1772,19 @@ fn model_family_badge_uses_aligned_names_and_effort_colors() {
         assert_eq!(badge.width(), 8);
         assert!(badge.to_string().starts_with(name));
         assert_eq!(badge.spans[1].style.fg, Some(color));
-        for width in [60usize, 80, 120] {
+        for (width, editable) in [
+            (60, true),
+            (80, true),
+            (120, true),
+            (59, false),
+            (80, false),
+        ] {
             let mut terminal =
                 Terminal::new(ratatui::backend::TestBackend::new(width as u16, 1)).unwrap();
             let row = session_row(
                 SessionDisplay {
                     id: "t",
-                    title: "Title",
+                    title: "Title 모델 표시 공간을 남긴 뒤 제목이 길면 말줄임 문자를 붙이고 Context와 갱신 시각은 제자리에 보존합니다",
                     model_badge: Some(badge.clone()),
                     activity: None,
                     detail_scroll: None,
@@ -1787,7 +1796,7 @@ fn model_family_badge_uses_aligned_names_and_effort_colors() {
                     settings: None,
                     selected: false,
                     focused: true,
-                    editable: true,
+                    editable,
                     expanded: false,
                     token_usage: None,
                 },
@@ -1801,10 +1810,15 @@ fn model_family_badge_uses_aligned_names_and_effort_colors() {
             let cells = &terminal.backend().buffer().content;
             let text: String = cells.iter().map(|c| c.symbol()).collect();
             assert!(text.contains("Title"));
+            assert!(text.contains('…'));
             assert!(text.contains("16:57:17"));
-            if width >= 80 {
+            if !editable || width >= 80 {
                 assert!(text.contains(name));
                 assert_eq!(cells.iter().find(|c| c.symbol() == "●").unwrap().fg, color);
+            }
+            if !editable {
+                assert!(text.find(name).unwrap() < text.find("Title").unwrap());
+                assert!(text.ends_with("16:57:17▶"));
             }
         }
 
@@ -2131,7 +2145,20 @@ fn missing_selected_candidates_can_be_removed_without_metadata() {
 
 #[test]
 fn mini_summary_preserves_status_and_adapts_columns() {
-    for width in [32, 40, 59, 60, 80, 118] {
+    for width in [32, 41, 42, 49, 50, 58, 59, 60, 80, 118] {
+        for lang in [Language::Kor, Language::Eng] {
+            let header = mini_summary_header(lang, width).to_string();
+            assert_eq!(Span::raw(&header).width(), width);
+            assert!(header.contains("Context"));
+            assert_eq!(header.contains(lang.text(Text::Model)), width >= 59);
+            assert_eq!(header.contains(lang.text(Text::Title)), width >= 50);
+            assert_eq!(
+                header
+                    .split_once(lang.text(Text::Checked))
+                    .map(|(before, _)| Span::raw(before).width()),
+                (width >= 42).then_some(width - 9)
+            );
+        }
         for (status, icon) in [
             ("Working", "●"),
             ("Ready", "✓"),
@@ -2143,19 +2170,36 @@ fn mini_summary_preserves_status_and_adapts_columns() {
         ] {
             let line = mini_summary_line(
                 status,
-                Line::raw(fit("[█████░░] 72%", 15)),
-                "12:34:56",
-                "▶",
+                Line::raw(fit("[█████░░] 72%", mini_context_width(width))),
+                Some(Line::raw("Astra ● ")),
+                Span::raw("한글 제목이 길어지는 미니 모니터링 검증용 세션입니다"),
+                ("12:34:56", "▶"),
                 width,
                 Style::default(),
             );
-            assert!(line.width() <= width);
+            assert_eq!(line.width(), width);
             let text = line.to_string();
             assert!(text.starts_with(icon));
             assert!(text.contains(status));
             assert!(text.contains("[█████░░]"));
-            assert_eq!(text.contains("12:34:56"), width >= 42);
+            assert_eq!(text.ends_with("12:34:56▶"), width >= 42);
+            assert!(text.ends_with('▶'));
             assert!(text.contains("72%"));
+            assert_eq!(text.contains("Astra ●"), width >= 59);
+            assert_eq!(
+                text.split_once("한글")
+                    .map(|(before, _)| Span::raw(before).width()),
+                if width >= 59 {
+                    Some(41)
+                } else if width >= 50 {
+                    Some(32)
+                } else {
+                    None
+                }
+            );
+            if (50..=60).contains(&width) {
+                assert!(text.contains('…'));
+            }
         }
     }
 }
@@ -2169,6 +2213,11 @@ fn mini_rows_hide_activity_until_expanded() {
                 details: vec!["activity detail".into()],
                 ..Default::default()
             };
+            let checked = if expanded {
+                "12:34:56▼"
+            } else {
+                "12:34:56▶"
+            };
             let lines = session_row_lines(
                 SessionDisplay {
                     id: "mini-id",
@@ -2177,7 +2226,7 @@ fn mini_rows_hide_activity_until_expanded() {
                     checked: "12:34:56",
                     detail: "detail body",
                     settings: None,
-                    model_badge: None,
+                    model_badge: Some(model_badge(None, !expanded)),
                     activity: Some(&activity),
                     detail_scroll: None,
                     height_limit: usize::MAX,
@@ -2192,6 +2241,11 @@ fn mini_rows_hide_activity_until_expanded() {
                 lang,
                 Style::default().fg(Color::Green),
             );
+            let summary = lines[0].to_string();
+            assert!(summary.contains("Title"));
+            assert!(summary.ends_with(checked));
+            assert!(summary.contains(if expanded { "?     ?" } else { "—     —" }));
+            assert!(!summary.contains("activity preview"));
             if expanded {
                 assert!(
                     lines
@@ -2200,7 +2254,6 @@ fn mini_rows_hide_activity_until_expanded() {
                 );
             } else {
                 assert_eq!(lines.len(), 1);
-                assert!(!lines[0].to_string().contains("Title"));
             }
         }
     }
