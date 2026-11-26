@@ -15,6 +15,15 @@ Windows에서는 다음 배치 명령을 사용할 수 있습니다. 기본 빌�
 
 `full`은 Cargo target 폴더의 `logs`와 구버전 사용자 파일 보호용 기존 `data`를 프로젝트의 `.build-preserve/`에 잠시 보관하고, `cargo clean` 성공 여부와 관계없이 복원합니다. 정리에 실패하면 빌드를 진행하지 않습니다. 복원 실패 시에는 보관 위치를 출력하고 파일을 남깁니다. 외부 target 폴더나 junction/symlink 경로는 전체 정리를 거부합니다. 보존 처리는 설치된 PowerShell 7(pwsh)을 우선 사용하고, 없으면 Windows PowerShell을 사용합니다. AppData/시스템 임시 폴더 및 Windows 보호 정책/실행 정책은 변경하지 않습니다. `clean`은 기존처럼 앱 패키지만 정리합니다.
 
+Linux에서는 프로젝트 폴더에서 다음 명령을 실행합니다. 기본 산출물은 `target/release/codex-session-probe`입니다. `full`은 기존 `data`와 `logs` 보존에 Python 3을 사용합니다.
+
+```bash
+./build.sh          # 증분 릴리스 빌드
+./build.sh full     # 전체 정리 후 릴리스 빌드
+./build.sh clean    # 앱의 릴리스 결과만 정리, 의존성 캐시 유지
+./build.sh --help   # 도움말
+```
+
 ```powershell
 cargo build --release --locked
 .\target\release\codex-session-probe.exe info
