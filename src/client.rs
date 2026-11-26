@@ -874,6 +874,8 @@ mod activity_transport_tests {
         let error = client.activity_turn("t", false).unwrap_err();
         assert!(!unsupported(&error));
         assert!(error.to_string().contains("too long") || error.to_string().contains("capacity"));
+        // Rejecting the frame header leaves the mock sender blocked until the client disconnects.
+        drop(client);
         server.join().unwrap();
     }
 }
