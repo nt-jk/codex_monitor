@@ -254,6 +254,15 @@ struct RateLimitUpdate {
     checked: DateTime<Utc>,
 }
 
+fn title_with_os(title: &str) -> String {
+    let os = match std::env::consts::OS {
+        "windows" => "Windows",
+        "linux" => "Linux",
+        other => other,
+    };
+    format!("[{os}] {title}")
+}
+
 /// 제목·현재 화면·Tab 안내·기간·선택 수를 색이 있는 상단 줄들로 만듭니다.
 /// 문자열을 소유하는 Line을 반환하므로 렌더링 시 지역 문자열의 수명에 묶이지 않습니다.
 fn heading_lines(
@@ -267,7 +276,7 @@ fn heading_lines(
 ) -> Vec<Line<'static>> {
     let bold = Style::default().add_modifier(Modifier::BOLD);
     let mut lines = vec![Line::styled(
-        "Codex Session Monitor",
+        title_with_os("Codex Session Monitor"),
         bold.fg(Color::LightCyan),
     )];
     let mode = Line::from(vec![
@@ -1172,7 +1181,7 @@ fn mini_weekly_summary(
 }
 
 fn mini_list_title(lang: Language, quota: &str) -> String {
-    format!("{} · {}", lang.text(Text::Monitor), quota)
+    format!("{} · {quota}", title_with_os(lang.text(Text::Monitor)))
 }
 
 /// 대상·상태·제목·Context·갱신 시각·펼침 표시를 같은 열 배치의 한 줄로 조합합니다.
@@ -1952,7 +1961,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                     Block::default()
                         .borders(Borders::ALL)
                         .title(if vertical {
-                            lang.text(Text::Vertical).into()
+                            title_with_os(lang.text(Text::Vertical))
                         } else if monitor {
                             mini_list_title(lang, &mini_weekly_summary(quota.as_ref(), lang, now))
                         } else {

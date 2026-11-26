@@ -1212,14 +1212,18 @@ fn monitor_checkmarks_look_locked_even_on_the_focused_row() {
 }
 
 #[test]
-/// 한·영·화면 모드·창 폭 조합에서 제목 분리와 모드 배지·Tab 색·줄바꿈을 검증합니다.
-fn heading_separates_title_and_keeps_mode_colors_and_tab_hint_when_wrapped() {
+/// 한·영·화면 모드·창 폭 조합에서 OS 표기와 모드 배지·Tab 안내·줄바꿈을 검증합니다.
+fn heading_keeps_os_and_mode_colors_visible_when_wrapped() {
+    let os_prefix = format!("[{}] ", std::env::consts::OS);
     for lang in [Language::Kor, Language::Eng] {
         for monitor in [false, true] {
-            for width in [118, 80, 40] {
+            for width in [118, 80, 40, 24] {
                 let lines = heading_lines(lang, monitor, Range::All, 2, 1, true, width);
-                assert_eq!(lines[0].to_string(), "Codex Session Monitor");
-                assert!(lines.iter().all(|line| line.width() <= width));
+                assert_eq!(
+                    lines[0].to_string().to_ascii_lowercase(),
+                    format!("{os_prefix}codex session monitor")
+                );
+                assert!(lines[1..].iter().all(|line| line.width() <= width));
                 let text: String = lines[1..].iter().map(Line::to_string).collect();
                 assert!(text.contains(lang.text(if monitor {
                     Text::Monitor
@@ -1245,6 +1249,8 @@ fn heading_separates_title_and_keeps_mode_colors_and_tab_hint_when_wrapped() {
                     .draw(|frame| frame.render_widget(Paragraph::new(display), frame.area()))
                     .unwrap();
                 let cells = &terminal.backend().buffer().content;
+                let displayed_title: String = cells[..width].iter().map(|c| c.symbol()).collect();
+                assert!(displayed_title.to_ascii_lowercase().starts_with(&os_prefix));
                 assert!(cells.iter().any(|cell| cell.bg
                     == if monitor { Color::Green } else { Color::Cyan }
                     && cell.fg == Color::Black));
@@ -2315,12 +2321,33 @@ fn mini_rows_hide_activity_until_expanded() {
 }
 
 #[test]
-fn mini_border_title_shows_mode_and_selection_count() {
+fn monitor_border_titles_keep_os_visible_in_narrow_terminals() {
+    let os_prefix = format!("[{}] ", std::env::consts::OS);
     for lang in [Language::Kor, Language::Eng] {
-        let title = mini_list_title(lang, "Weekly [██████░░░░] 60% · resets 18 Nov");
-        assert!(title.contains(lang.text(Text::Monitor)));
-        assert!(title.contains("[██████░░░░] 60%"));
-        assert!(title.contains("18 Nov"));
-        assert!(!title.contains("Tab"));
+        let mini_title = mini_list_title(lang, "Weekly [██████░░░░] 60% · resets 18 Nov");
+        assert!(mini_title.contains(lang.text(Text::Monitor)));
+        assert!(mini_title.contains("[██████░░░░] 60%"));
+        assert!(mini_title.contains("18 Nov"));
+        assert!(!mini_title.contains("Tab"));
+
+        let vertical_title = title_with_os(lang.text(Text::Vertical));
+        let width = 24;
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 3)).unwrap();
+        for title in [mini_title, vertical_title] {
+            terminal
+                .draw(|frame| {
+                    frame.render_widget(
+                        Block::default().borders(Borders::ALL).title(title),
+                        frame.area(),
+                    )
+                })
+                .unwrap();
+            let cells = &terminal.backend().buffer().content;
+            let displayed_title: String = cells[1..width as usize]
+                .iter()
+                .map(|c| c.symbol())
+                .collect();
+            assert!(displayed_title.to_ascii_lowercase().starts_with(&os_prefix));
+        }
     }
 }
