@@ -16,6 +16,7 @@ use std::path::PathBuf;
 // Clap은 문서 주석을 도움말로 쓰므로 기존 옵션의 /// 설명은 그대로 유지합니다.
 #[derive(Parser)]
 #[command(
+    name = env!("CARGO_BIN_NAME"),
     version,
     about = "Read-only Codex session monitor. Never starts or resumes sessions."
 )]

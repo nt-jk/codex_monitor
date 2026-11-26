@@ -7,7 +7,7 @@ fn diagnostic_files_require_explicit_flag() {
     fs::create_dir_all(&base).unwrap();
     let root = tempfile::tempdir_in(base).unwrap();
     let exe = root.path().join("probe.exe");
-    fs::copy(env!("CARGO_BIN_EXE_codex-session-probe"), &exe).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_codex-monitor"), &exe).unwrap();
     let missing = root.path().join("missing.sock");
     let run = |enabled: bool| {
         let mut command = Command::new(&exe);
@@ -59,7 +59,7 @@ fn disabled_logging_ignores_a_blocked_log_path() {
     fs::create_dir_all(&base).unwrap();
     let root = tempfile::tempdir_in(base).unwrap();
     let exe = root.path().join("probe.exe");
-    fs::copy(env!("CARGO_BIN_EXE_codex-session-probe"), &exe).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_codex-monitor"), &exe).unwrap();
     let logs = root.path().join("logs");
     fs::write(&logs, "preserve").unwrap();
     for enabled in [false, true] {

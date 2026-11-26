@@ -90,18 +90,18 @@
 - 테스트용 activeFlags 조합, malformed JSON, 페이지네이션, 타임아웃, 서버 오류, 소켓 분리 등 확인.
 - 실제 사용자 대화 내용/토큰/경로를 테스트 로그에 보관하지 않는다.
 
-## 실행 명령 (기존 프로젝트 기준)
+## 실행 명령
 
 ```powershell
 cargo fmt --check
 cargo test
 cargo build --release --locked
-.\target\release\codex-session-probe.exe info
-.\target\release\codex-session-probe.exe list --scope loaded
-.\target\release\codex-session-probe.exe list --range today
+.\target\release\codex-monitor.exe info
+.\target\release\codex-monitor.exe list --scope loaded
+.\target\release\codex-monitor.exe list --range today
 ```
 
-프로토타입을 새 이름으로 바꾼 경우 실제 바이너리 이름을 먼저 확인한다. 테스트 자동화는 Codex CLI 데몬을 중단/재시작하지 않는다.
+테스트 자동화는 Codex CLI 데몬을 중단/재시작하지 않는다.
 
 ## 기존 Smart App Control 상황
 

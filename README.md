@@ -2,9 +2,9 @@
 
 > **2026-11-16 관측 확장 계획:** [Codex·Claude 3가지 설계 후보 및 구현 순서](docs/OBSERVATION_ARCHITECTURE_PLAN.md)를 참고하세요. 현재 실행 코드는 로컬 Codex 전용이며, 플러그인·수집기·원격 연결은 설계 단계입니다.
 
-Rust 앱 `codex-session-probe` v0.5.0은 Windows에서 실행 중인 Codex 데몬에 연결해 선택한 세션을 읽기 전용으로 모니터링합니다.
+Rust 앱 `codex-monitor` v0.5.0은 Windows에서 실행 중인 Codex 데몬에 연결해 선택한 세션을 읽기 전용으로 모니터링합니다.
 
-Windows에서는 다음 배치 명령을 사용할 수 있습니다. 기본 빌드는 `cargo build --release --locked -j <CPU 수>`이며 Windows의 NUMBER_OF_PROCESSORS 값을 사용합니다(없으면 8). 현재 PC에서는 16개 작업입니다. 다른 작업 폴더에서 호출해도 프로젝트 폴더를 기준으로 실행하며 Cargo 종료 코드를 반환합니다. Cargo도 기본적으로 CPU 수에 맞춰 병렬 빌드하므로 이 옵션만으로 속도 향상을 보장하지는 않습니다.
+Windows에서는 다음 배치 명령을 사용할 수 있습니다. 기본 산출물은 `target\release\codex-monitor.exe`입니다. 기본 빌드는 `cargo build --release --locked -j <CPU 수>`이며 Windows의 NUMBER_OF_PROCESSORS 값을 사용합니다(없으면 8). 현재 PC에서는 16개 작업입니다. 다른 작업 폴더에서 호출해도 프로젝트 폴더를 기준으로 실행하며 Cargo 종료 코드를 반환합니다. Cargo도 기본적으로 CPU 수에 맞춰 병렬 빌드하므로 이 옵션만으로 속도 향상을 보장하지는 않습니다.
 
 ```powershell
 .\build.bat          # 증분 릴리스 빌드
@@ -15,7 +15,7 @@ Windows에서는 다음 배치 명령을 사용할 수 있습니다. 기본 빌�
 
 `full`은 Cargo target 폴더의 `logs`와 구버전 사용자 파일 보호용 기존 `data`를 프로젝트의 `.build-preserve/`에 잠시 보관하고, `cargo clean` 성공 여부와 관계없이 복원합니다. 정리에 실패하면 빌드를 진행하지 않습니다. 복원 실패 시에는 보관 위치를 출력하고 파일을 남깁니다. 외부 target 폴더나 junction/symlink 경로는 전체 정리를 거부합니다. 보존 처리는 설치된 PowerShell 7(pwsh)을 우선 사용하고, 없으면 Windows PowerShell을 사용합니다. AppData/시스템 임시 폴더 및 Windows 보호 정책/실행 정책은 변경하지 않습니다. `clean`은 기존처럼 앱 패키지만 정리합니다.
 
-Linux에서는 프로젝트 폴더에서 다음 명령을 실행합니다. 기본 산출물은 `target/release/codex-session-probe`입니다. `full`은 기존 `data`와 `logs` 보존에 Python 3을 사용합니다.
+Linux에서는 프로젝트 폴더에서 다음 명령을 실행합니다. 기본 산출물은 `target/release/codex-monitor`입니다. `full`은 기존 `data`와 `logs` 보존에 Python 3을 사용합니다.
 
 ```bash
 ./build.sh          # 증분 릴리스 빌드
@@ -26,10 +26,10 @@ Linux에서는 프로젝트 폴더에서 다음 명령을 실행합니다. 기�
 
 ```powershell
 cargo build --release --locked
-.\target\release\codex-session-probe.exe info
-.\target\release\codex-session-probe.exe list --scope loaded
-.\target\release\codex-session-probe.exe list --range today
-.\target\release\codex-session-probe.exe
+.\target\release\codex-monitor.exe info
+.\target\release\codex-monitor.exe list --scope loaded
+.\target\release\codex-monitor.exe list --range today
+.\target\release\codex-monitor.exe
 ```
 
 명령 없이 실행해도 TUI가 열립니다.
@@ -84,10 +84,10 @@ Enter 상세의 오른쪽 스크롤바는 현재 표시 위치를 나타냅니�
 기본 표시 언어는 **한국어**입니다. 영어는 `--lang=eng`, 한국어 명시는 `--lang=kor`를 사용합니다. 전역 옵션이므로 하위 명령 앞뒤 모두 사용할 수 있습니다.
 
 ```powershell
-.\target\release\codex-session-probe.exe
-.\target\release\codex-session-probe.exe --lang=eng
-.\target\release\codex-session-probe.exe list --lang=eng --scope loaded
-.\target\release\codex-session-probe.exe --lang=eng --help
+.\target\release\codex-monitor.exe
+.\target\release\codex-monitor.exe --lang=eng
+.\target\release\codex-monitor.exe list --lang=eng --scope loaded
+.\target\release\codex-monitor.exe --lang=eng --help
 ```
 
 언어는 실행 옵션으로만 적용하며 디스크에 저장하지 않습니다. 화면/목록/도움말을 번역하고 공식 Status 이름(Working/Ready 등), JSON 필드·값, 진단 로그는 유지합니다. 데몬/OS/내부 오류 상세와 Clap 파서의 오류 메시지 등 기술 원문은 영어가 남을 수 있습니다. 추가 언어는 `src/i18n.rs`의 `Language`와 문구 목록을 확장합니다.
@@ -97,7 +97,7 @@ Enter 상세의 오른쪽 스크롤바는 현재 표시 위치를 나타냅니�
 뷰어는 기본 실행에서 파일을 저장하지 않습니다. **`--debug-logs`를 지정한 경우에만 실행 파일 옆 `logs\`에 개발용 진단 로그를 저장**합니다. 선택 ID·순서·표시 이름·기간 필터는 실행 중 메모리에서만 유지하며 재실행 시 초기화합니다. `data` 폴더와 선택 JSON/임시 파일을 생성하지 않고 기존 선택 파일도 읽거나 수정·이관·삭제하지 않습니다. 기존 `data`는 실행에 필요하지 않습니다. AppData/시스템 임시 폴더로 우회하지 않으며 폴더 권한을 변경하지 않습니다. 데몬 버전 번호로 조회를 차단하지 않고 기존 읽기 전용 API 경계를 유지합니다. 상세는 [현재 구현 기록](docs/CURRENT_IMPLEMENTATION.md)을 참고하세요.
 
 ```text
-codex-session-probe.exe
+codex-monitor.exe
 logs\
   monitor-실행시각-PID-분할번호.jsonl
 ```
@@ -108,10 +108,10 @@ EXE만 옮겨도 실행할 수 있습니다. 로그를 저장할 수 없으면 �
 
 ```powershell
 # 일반 실행: 파일 로그 없음
-.\target\release\codex-session-probe.exe
+.\target\release\codex-monitor.exe
 # 개발용 로그 활성화
-.\target\release\codex-session-probe.exe --debug-logs
-.\target\release\codex-session-probe.exe info --debug-logs
+.\target\release\codex-monitor.exe --debug-logs
+.\target\release\codex-monitor.exe info --debug-logs
 ```
 
 옵션을 지정하지 않으면 logs 폴더를 생성하거나 기존 로그를 읽기·추가·정리하지 않습니다. 기존 로그를 자동 삭제하지도 않습니다. 활성화한 경우에만 **실행 파일이 있는 폴더의 `logs\` 하위**에 저장합니다. 실행한 터미널의 작업 폴더와 무관하며, AppData/임시 폴더/Windows 이벤트 로그로 우회하지 않습니다. 파일은 JSONL 형식이고 파일당 최대 5 MiB, 최근 5개를 유지합니다(동시 실행 중 잠긴 파일은 다음 시작/회전 시 다시 정리). 쓰기 실패 시 TUI 하단 또는 CLI stderr에 `LOGGING DISABLED`가 표시되며 뷰어는 계속 동작합니다. 로그를 위해 관리자 권한이나 폴더 권한 변경을 요청하지 않습니다.
