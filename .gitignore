@@ -15,3 +15,6 @@ target/
 # Viewer diagnostics beside an executable
 logs/
 data/
+
+# exe
+*.exe
