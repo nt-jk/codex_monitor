@@ -174,9 +174,9 @@ fn content(lang: Language, coverage: &str, width: usize) -> Vec<Line<'static>> {
     note(
         &mut right,
         if lang == Language::Kor {
-            "세로 보기는 제목 아래에 상태·갱신 시각, 모델·Effort, Context 막대·잔여율을 표시합니다. 미니 보기의 모델 옆 ● 색은 Effort를 나타냅니다. 저·중·고 단계는 흰색(low)·초록(medium)·노랑(high), xhigh·max는 두 주황, ultra는 보라입니다. Enter로 상세와 활동을 확인합니다."
+            "세로 보기는 제목 아래에 상태·갱신 시각, 모델·Effort, Context 막대·잔여율을 표시합니다. 미니 보기의 모델 옆 ● 색은 Effort를 나타냅니다. 저·중·고 단계는 흰색(low)·초록(medium)·노랑(high), xhigh·max는 두 주황, ultra는 보라입니다. 청록은 장시간 작업 모드인 Persistent를 나타냅니다. Enter로 상세와 활동을 확인합니다."
         } else {
-            "Vertical view shows status and update time, Model and Effort, and the Context bar and percentage below the title. In mini view, the ● next to the model shows Effort by color. Low is white, medium green, high yellow, xhigh and max shades of orange, and ultra magenta. Enter shows details and activity."
+            "Vertical view shows status and update time, Model and Effort, and the Context bar and percentage below the title. In mini view, the ● next to the model shows Effort by color. Low is white, medium green, high yellow, xhigh and max shades of orange, and ultra magenta. Teal marks Persistent mode for long-running work. Enter shows details and activity."
         },
         column,
     );

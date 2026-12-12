@@ -127,6 +127,8 @@ Rust TUI / Rust API layer
 
 thread/read의 선택적 model/reasoningEffort를 상세에 표시한다. Loaded는 현재 설정, notLoaded는 최근 저장 설정이며 per-turn execution telemetry가 아니다. 값 누락은 미제공, 메타데이터 오류/지연은 확인 불가로 표시한다. CLI JSON에는 새 필드를 직렬화하지 않는다.
 
+기존 `thread/read {threadId, includeTurns:false}` 응답의 `thread.reasoningEffort`가 `persistent`이면 Model 색점과 Effort 값에 청록색(`#2DD4BF`)을 적용한다. 이 값은 GPT-6.3 Astra의 장시간 작업 모드를 나타낸다. 누락·`null`·알 수 없는 문자열은 기존 기본색을 사용하고, 요청 실패·지연은 기존 조회 상태를 따른다. 새 RPC나 세션 설정 변경은 없다. [App Server Thread 스키마](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/schema/typescript/v2/Thread.ts), [Codex 추론 설정 소스](https://github.com/openai/codex/blob/main/codex-rs/protocol/src/openai_models.rs)
+
 미니 모니터링의 제목은 기존 `thread/read {threadId, includeTurns:false}` 응답의 최신 `thread.name`과 `thread.preview`를 사용한다. 둘 다 비어 있으면 기존 서브에이전트 식별 정보 또는 Thread ID를 사용한다. 조회가 실패하면 마지막으로 성공한 메타데이터와 조회 오류 표시를 유지한다. 제목 갱신으로 인한 추가 요청이나 Codex 상태 변경은 없다.
 
 thread/turns/list를 조회 허용 목록에 추가했다. threadId/cursor/limit:20/sortDirection:desc/itemsView:full을 전송하고 data[].items 및 nextCursor를 읽는다. 별도 연결로 요청하고 서버/형식 오류는 그대로 화면에 표시한다. includeTurns:true/resume/구독/상태 변경/파일 직접 읽기 폴백을 추가하지 않는다. 대화는 메모리에만 보관하고 진단 로그에는 본문을 넣지 않는다. 조회는 디스크 이력을 읽는 I/O를 유발할 수 있으며 서버 내부 무변경을 파일 감사로 보장한 것은 아니다.

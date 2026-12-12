@@ -1324,10 +1324,11 @@ fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
             ("xhigh", Color::Rgb(255, 165, 0)),
             ("max", Color::Rgb(255, 95, 0)),
             ("ultra", Color::LightMagenta),
+            ("persistent", Color::Rgb(45, 212, 191)),
         ] {
             let thread: Thread = serde_json::from_value(json!({
                 "id": "mock-settings", "createdAt": 0, "status": {"type": "notLoaded"},
-                "model": "gpt-6.1-sol", "reasoningEffort": effort,
+                "model": "gpt-6.3-astra", "reasoningEffort": effort,
             }))
             .unwrap();
             for width in [118, 40, 32] {
@@ -1392,17 +1393,22 @@ fn settings_start_on_a_new_line_and_preserve_effort_colors_when_wrapped() {
                         .any(|line| line.contains("D:\\work"))
                 );
                 assert!(rendered[model_y - 1].trim_end().ends_with(')'));
-                assert!(rendered[model_y].starts_with("      Model: gpt-6.1-sol"));
-                let settings_text: String =
-                    rendered[model_y..].iter().map(|line| line.trim()).collect();
-                assert!(
-                    settings_text.starts_with(&format!("Model: gpt-6.1-sol / Effort: {effort}"))
-                );
-                assert!(settings_text.ends_with(if lang == Language::Kor {
+                assert!(rendered[model_y].starts_with("      Model: gpt-6.3-astra"));
+                let settings_text: String = rendered[model_y..]
+                    .iter()
+                    .flat_map(|line| line.split_whitespace())
+                    .collect();
+                let suffix = if lang == Language::Kor {
                     "(최근 저장 설정)"
                 } else {
                     "(persisted settings)"
-                }));
+                };
+                let expected = format!("Model: gpt-6.3-astra / Effort: {effort} {suffix}");
+                assert_eq!(
+                    settings_text,
+                    expected.split_whitespace().collect::<String>(),
+                    "{lang:?} width={width}: wrapped settings text"
+                );
                 let colored: String = buffer.content[model_y * width as usize..]
                     .iter()
                     .filter(|cell| cell.fg == color)
@@ -1774,6 +1780,12 @@ fn model_family_badge_uses_aligned_names_and_effort_colors() {
         ("gpt-6-astra", "ultra", "Astra", Color::LightMagenta),
         ("gpt-6.2-sol", "medium", "Sol", Color::Green),
         ("gpt-6.2-astra", "ultra", "Astra", Color::LightMagenta),
+        (
+            "gpt-6.3-astra",
+            "persistent",
+            "Astra",
+            Color::Rgb(45, 212, 191),
+        ),
     ] {
         let thread:Thread=serde_json::from_value(json!({"id":"t","createdAt":0,"status":{"type":"idle"},"model":model,"reasoningEffort":effort})).unwrap();
         let badge = model_badge(Some(&thread), true);
@@ -2216,7 +2228,7 @@ fn mini_summary_preserves_status_and_adapts_columns() {
 fn vertical_rows_fit_narrow_terminals() {
     let thread: Thread = serde_json::from_value(json!({
         "id": "vertical-settings", "createdAt": 0, "status": {"type": "idle"},
-        "model": "gpt-6.2-astra", "reasoningEffort": "xhigh",
+        "model": "gpt-6.3-astra", "reasoningEffort": "persistent",
     }))
     .unwrap();
     let usage = TokenUsageObservation {
@@ -2256,11 +2268,21 @@ fn vertical_rows_fit_narrow_terminals() {
             assert!(heading.to_string().contains(emoji));
             assert!(heading.to_string().ends_with(" ▼"));
             let effort = settings.spans.last().unwrap();
-            assert_eq!(effort.content, "xhigh");
-            assert_eq!(effort.style.fg, Some(Color::Rgb(255, 165, 0)));
+            assert_eq!(
+                effort.content,
+                if width == 20 {
+                    "persist…"
+                } else {
+                    "persistent"
+                }
+            );
+            assert_eq!(effort.style.fg, Some(Color::Rgb(45, 212, 191)));
         }
         if width >= 42 {
-            assert_eq!(settings.to_string(), "Model: gpt-6.2-astra  Effort: xhigh");
+            assert_eq!(
+                settings.to_string(),
+                "Model: gpt-6.3-astra  Effort: persistent"
+            );
         }
     }
 }

@@ -426,7 +426,7 @@ struct SessionDisplay<'a> {
     token_usage: Option<&'a TokenUsageObservation>,
 }
 
-/// 상세의 Model/Effort를 독립된 줄로 만들고 Effort 값에만 단계별 색상을 적용합니다.
+/// 상세의 Model/Effort를 독립된 줄로 만들고 Effort 값에만 색상을 적용합니다.
 /// 조회 실패·지연이면 이전 설정을 숨기며, 알 수 없는 effort 값은 기본색으로 보존합니다.
 /// 메타데이터의 세션 설정을 표시할 뿐 현재 요청에 실제 사용된 모델을 확인하거나 변경하지 않습니다.
 fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) -> Line<'static> {
@@ -442,8 +442,6 @@ fn session_settings(thread: Option<&Thread>, available: bool, lang: Language) ->
     };
     // as_deref는 Option<String>의 문자열을 복사하지 않고 Option<&str>로 빌립니다.
     let effort = thread.reasoning_effort.as_deref();
-    // 이 앱의 사용자 지정 팔레트입니다. xhigh/max는 서로 다른 RGB 주황, ultra는 밝은 보라입니다.
-    // 새 단계가 생기거나 값이 없으면 알려진 단계로 추측하지 않고 기본색을 사용합니다.
     let mut spans = vec![
         Span::raw(format!(
             "Model: {} / Effort: ",
@@ -478,6 +476,7 @@ fn effort_style(effort: Option<&str>) -> Style {
         Some("xhigh") => Color::Rgb(255, 165, 0),
         Some("max") => Color::Rgb(255, 95, 0),
         Some("ultra") => Color::LightMagenta,
+        Some("persistent") => Color::Rgb(45, 212, 191),
         _ => return Style::default(),
     };
     Style::default().fg(color)

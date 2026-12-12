@@ -234,7 +234,9 @@ Enter 상세에서 세션 Model/Effort를 확인합니다. 현재 세션 설정�
 
 Model/Effort는 상세 아래 별도 줄에 표시합니다. Effort 값의 색상은 `low` 흰색 → `medium` 녹색 → `high` 노랑 → `xhigh` 주황(RGB 255,165,0) → `max` 진한 주황(RGB 255,95,0) → `ultra` 밝은 보라색입니다. 미제공·알 수 없는 값은 기본색을 사용하며, 창이 좁아 줄바꿈되어도 색상과 들여쓰기를 유지합니다.
 
-![Effort 색상 비교](docs/assets/effort-colors.png)
+GPT-6.3 Astra의 `persistent`는 한 요청 안에서 검증과 재시도를 이어가는 장시간 작업 모드입니다. `max`보다 더 오래 작업할 수 있으며 Responses API에서는 요청당 최대 24시간을 지원합니다. 모니터는 `persistent`를 밝은 청록색(`#2DD4BF`)으로 표시합니다. [Codex 장시간 작업 안내](https://learn.chatgpt.com/docs/long-running-work), [Responses API 가이드](https://developers.openai.com/api/docs/guides/persistent-reasoning)
+
+![기존 Effort 색상 비교](docs/assets/effort-colors.png)
 
 ANSI 색상 견본은 예시이며 실제 색조는 터미널 테마에 따릅니다. xhigh/max의 RGB 값은 각각 별도로 지정합니다.
 
@@ -258,7 +260,7 @@ ANSI 색상 견본은 예시이며 실제 색조는 터미널 테마에 따릅�
 계획 실행 선택창과 CLI 내부 입력 큐는 조회할 수 없습니다. 서버 큐는 별도 큐입니다. 재시도·동기 hook·자동 심사·안전 처리·인증·목표·MCP 준비·작업환경 연결 정보는 알림을 실제 받은 경우에만 표시하며, 읽기 연결에 모든 이벤트가 전달된다는 보장은 없습니다. 답변·승인·재개·중단 기능은 포함하지 않습니다.
 
 
-세션 제목 옆의 Model 열에는 `Sol ●`, `Astra ●`처럼 모델 계열과 effort 색점만 정렬해 표시합니다. 색점은 low 흰색, medium 초록, high 노랑, xhigh/max 서로 다른 주황, ultra 보라입니다. 정확한 모델명/effort는 Enter 상세에 유지합니다. 값 누락은 `—`, 조회 불가·갱신 지연은 `?`로 표시합니다. 제목 공간이 부족하면 Model 열을 숨깁니다. 서버가 알려준 세션 설정이며 개별 요청의 실행 정보는 아닙니다.
+세션 제목 옆의 Model 열에는 `Sol ●`, `Astra ●`처럼 모델 계열과 effort 색점만 정렬해 표시합니다. 색점은 low 흰색, medium 초록, high 노랑, xhigh/max 서로 다른 주황, ultra 보라, persistent 청록입니다. 정확한 모델명/effort는 Enter 상세에 유지합니다. 값 누락은 `—`, 조회 불가·갱신 지연은 `?`로 표시합니다. 제목 공간이 부족하면 Model 열을 숨깁니다. 서버가 알려준 세션 설정이며 개별 요청의 실행 정보는 아닙니다.
 
 ### 선택 목록과 갱신
 
