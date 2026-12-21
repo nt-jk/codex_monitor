@@ -1,8 +1,10 @@
 import { $, t, header, visibleRows, list, detail, activity } from "./assets/view.js";
 import { openHistory, checkHistory, dialogKey } from "./assets/dialogs.js";
 
-// 인증 정보는 HTTP 경로와 브라우저 저장소에 쓰지 않는다.
-const key = location.hash.slice(1);
+// 독립 창은 문서 초기화 시 키를 받는다. 웹 모드는 기존 링크를 사용한다.
+const desktop = typeof window.__codexMonitorKey === "string";
+const key = desktop ? window.__codexMonitorKey : location.hash.slice(1);
+if (desktop) delete window.__codexMonitorKey;
 const view = { editing: false, vertical: false, grouped: true, collapsed: new Set(), focus: null, detail: null };
 let state, rows = [], online = false;
 let detailId, detailRequest, detailTimer, detailVersion;
@@ -78,7 +80,7 @@ function render() {
   $("main").classList.toggle("vertical", view.vertical);
   $("main").classList.toggle("monitor", state.scope === "selected");
   $("#workspace").classList.toggle("split", !!inspected);
-  header(state, view.editing, view.grouped, view.vertical);
+  header(state, view, desktop);
   list(rows, state, view);
   detail(inspected);
   if (!inspected?.historyAvailable || detailId !== inspected.id ||
@@ -107,7 +109,7 @@ async function select(change) {
     update(await (await request("selection", { method: "PUT", body })).json());
   } catch (error) {
     notice(error.message === "409"
-      ? t("다른 탭에서 선택이 바뀌었습니다. 다시 선택하세요.", "Selection changed in another tab. Please try again.")
+      ? t("선택이 바뀌었습니다. 다시 선택하세요.", "Selection changed. Please try again.")
       : t("선택을 변경할 수 없습니다.", "Could not change selection."));
   } finally {
     view.editing = false;
@@ -197,12 +199,19 @@ $("#refresh").onclick = async () => {
   } catch { notice(t("갱신 요청 실패", "Refresh failed")); }
 };
 
-// keydown 한 곳에서 처리하고 조합 중·반복 입력과 브라우저 조합키는 건드리지 않는다.
+// 브라우저의 조합키는 유지한다. 독립 창에서는 화면을 다시 불러올 수 있다.
 const dubeolsik = { "ㅂ":"q", "ㄱ":"r", "ㄹ":"f", "ㅎ":"g", "ㅊ":"c", "ㅍ":"v", "ㅡ":"m", "ㅜ":"n", "ㅔ":"p" };
 document.addEventListener("keydown", event => {
-  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+  if (event.isComposing || event.altKey || event.defaultPrevented) return;
   const raw = event.key === "Process" && /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key;
   const key = dubeolsik[raw] || raw;
+  if (event.ctrlKey || event.metaKey) {
+    if (desktop && key === "r" && !event.shiftKey && !event.repeat) {
+      event.preventDefault();
+      location.reload();
+    }
+    return;
+  }
   if (event.repeat && !key.startsWith("Arrow")) return;
   if (dialogKey(key, request)) { event.preventDefault(); return; }
   if (!online || !state || $("dialog[open]") || event.target.matches("textarea, [contenteditable]")) return;
@@ -276,7 +285,8 @@ async function connect() {
         $("main").hidden = true;
         $("#connection").dataset.level = "unavailable";
         $("#connection").textContent = t("접근 거부", "Access denied");
-        notice("터미널에 표시된 전체 주소를 여세요. Open the full link printed in your terminal.");
+        notice(desktop ? t("창을 닫고 앱을 다시 실행하세요.", "Close the window and restart the app.")
+          : "터미널에 표시된 전체 주소를 여세요. Open the full link printed in your terminal.");
         return;
       }
     } finally {
@@ -292,4 +302,12 @@ async function connect() {
     await new Promise(resolve => setTimeout(resolve, 2000));
   }
 }
+// 최소화 동안 WebView 타이머가 멈춰도 Rust 모니터는 계속 동작한다.
+// 복귀할 때 서버가 가진 최신 상태를 읽고 먼저 도착한 더 새 SSE 응답은 유지한다.
+if (desktop) document.addEventListener("visibilitychange", async () => {
+  if (document.hidden || !online) return;
+  try {
+    update(await (await request("snapshot")).json());
+  } catch { /* 연결 오류 및 복구는 기존 SSE 루프가 처리한다. */ }
+});
 connect();

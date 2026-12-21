@@ -127,3 +127,28 @@ fn default_and_explicit_tui_require_a_terminal_before_connecting() {
         );
     }
 }
+
+#[test]
+fn desktop_command_is_opt_in_and_validates_ui_before_startup() {
+    let executable = env!("CARGO_BIN_EXE_codex-monitor");
+    for (language, label) in [("kor", "독립 창"), ("eng", "standalone window")] {
+        let out = Command::new(executable)
+            .args(["app", "--lang", language, "--help"])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.success(), cfg!(feature = "desktop"));
+        if cfg!(feature = "desktop") {
+            let text = String::from_utf8(out.stdout).unwrap();
+            assert!(text.contains(label) && text.contains("--ui"));
+        }
+    }
+    #[cfg(feature = "desktop")]
+    {
+        let out = Command::new(executable)
+            .args(["app", "--ui="])
+            .output()
+            .unwrap();
+        assert!(!out.status.success() && out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("--ui"));
+    }
+}

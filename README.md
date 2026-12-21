@@ -2,7 +2,23 @@
 
 > **2026-11-16 관측 확장 계획:** [Codex·Claude 3가지 설계 후보 및 구현 순서](docs/OBSERVATION_ARCHITECTURE_PLAN.md)를 참고하세요. 현재 실행 코드는 로컬 Codex 전용이며, 플러그인·수집기·원격 연결은 설계 단계입니다.
 
-Rust 앱 `codex-monitor` v0.5.0은 실행 중인 로컬 Codex 데몬에 연결해 선택한 세션을 읽기 전용으로 모니터링합니다. 기본 화면은 TUI이고, `web`으로 실행하면 브라우저에서도 볼 수 있습니다.
+Rust 앱 `codex-monitor` v0.5.0은 실행 중인 로컬 Codex 데몬에 연결해 선택한 세션을 읽기 전용으로 모니터링합니다. 기본 화면은 TUI입니다. `app`은 독립 창을, `web`은 브라우저용 로컬 서버를 시작합니다.
+
+## 맥에서 독립 창 실행
+
+프로젝트 루트에서 `./build.sh`를 실행한 뒤 Finder에서 **`target/release/Codex Monitor.app`** 을 더블클릭하세요. 브라우저와 주소 입력 없이 내장 대시보드가 열립니다. 빌드 자체는 창을 열지 않습니다.
+
+터미널에서 다음 명령 중 하나로 실행할 수도 있습니다.
+
+```sh
+./target/release/codex-monitor app
+./target/release/codex-monitor app --ui ./ui
+```
+
+- 외부 UI에는 세션 정보를 읽을 수 있는 코드를 넣을 수 있습니다. 직접 관리하는 폴더만 지정하세요. HTML·CSS·JS를 편집한 뒤 `⌘R`로 다시 불러옵니다. `r`은 데이터만 갱신합니다.
+- 실행마다 선택과 필터가 독립적입니다. 창 닫기나 `⌘Q`로 해당 모니터를 종료합니다. 터미널에서는 `Ctrl+C`도 사용할 수 있습니다.
+- Finder에서 실행하면 기본 소켓과 한국어를 사용합니다. 별도 소켓이나 언어를 지정하려면 CLI에서 `app --socket <절대경로>`, `app --lang eng`를 사용하세요.
+- 맥용 빌드 스크립트는 `desktop` 기능을 포함하고 로컬 실행용으로 앱에 서명합니다. 일반 `cargo build --release --locked`와 Windows·Linux 기본 빌드는 CLI·TUI·웹만 포함합니다. Windows·Ubuntu 독립 창은 [M4 실기기 검증](docs/UI_MILESTONES.md) 전입니다.
 
 ## 웹 모니터 실행
 

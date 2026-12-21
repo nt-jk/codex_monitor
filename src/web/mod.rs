@@ -1,4 +1,4 @@
-//! 한 웹 프로세스의 모든 요청은 같은 모니터를 봅니다. 웹 명령만 루프백 리스너를 엽니다.
+//! web과 app은 실행별 루프백 리스너와 모니터 하나를 사용합니다.
 mod assets;
 mod conversation;
 mod detail;
@@ -67,16 +67,57 @@ enum Control {
 
 pub fn run(socket: PathBuf, lang: Language, ui: Option<PathBuf>) -> Result<()> {
     let assets = Assets::new(ui.as_deref())?;
+    run_local(
+        socket,
+        lang,
+        assets,
+        |access| {
+            eprintln!(
+                "{}",
+                if lang == Language::Kor {
+                    "브라우저에서 아래 주소를 여세요. 접근 키가 포함되어 있으니 공유하지 마세요. 종료는 Ctrl+C"
+                } else {
+                    "Open this private link in your browser. Do not share the access key. Press Ctrl+C to stop."
+                }
+            );
+            println!("{}/#{}", access.origin, access.key);
+        },
+        std::future::pending(),
+    )
+}
+
+// Debug를 구현하지 않는다. app은 준비된 주소와 키를 프로세스 내부에서만 전달한다.
+struct Access {
+    origin: String,
+    key: String,
+}
+
+#[cfg(feature = "desktop")]
+pub mod desktop;
+
+fn run_local(
+    socket: PathBuf,
+    lang: Language,
+    assets: Assets,
+    ready: impl FnOnce(Access),
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let result = runtime.block_on(serve(socket, lang, assets));
+    let result = runtime.block_on(serve(socket, lang, assets, ready, stop));
     // 열려 있는 SSE 또는 응답이 느린 데몬이 Ctrl+C 종료를 막지 않게 합니다.
     runtime.shutdown_timeout(Duration::from_millis(500));
     result
 }
 
-async fn serve(socket: PathBuf, lang: Language, assets: Assets) -> Result<()> {
+async fn serve(
+    socket: PathBuf,
+    lang: Language,
+    assets: Assets,
+    ready: impl FnOnce(Access),
+    stop: impl Future<Output = ()>,
+) -> Result<()> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
         .context("Cannot bind loopback")?;
@@ -112,17 +153,9 @@ async fn serve(socket: PathBuf, lang: Language, assets: Assets) -> Result<()> {
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
         .with_state(app);
-    eprintln!(
-        "{}",
-        if lang == Language::Kor {
-            "브라우저에서 아래 주소를 여세요. 접근 키가 포함되어 있으니 공유하지 마세요. 종료는 Ctrl+C"
-        } else {
-            "Open this private link in your browser. Do not share the access key. Press Ctrl+C to stop."
-        }
-    );
-    // Fragment는 브라우저가 HTTP 요청 경로에 넣지 않습니다. 앱 로그에 키를 기록하지 않습니다.
-    println!("{origin}/#{key}");
+    ready(Access { origin, key });
     tokio::select! {
+        _ = stop => Ok(()),
         result = axum::serve(listener, router) => result.context("Web server stopped"),
         result = drive(monitor, lang, publish, commands) => result,
         result = tokio::signal::ctrl_c() => result.context("Cannot listen for Ctrl+C"),

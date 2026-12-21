@@ -6,6 +6,28 @@
 > **2026-11-16 저장 정책 변경(이전 저장/복원 요구보다 우선):** `data` 저장·복원 기능을 모두 제거했다. 선택 ID·순서·표시 이름·기간 필터는 현재 실행의 메모리에서만 유지한다. 매 실행 시 빈 선택·전체 기간으로 시작한다. 뷰어가 저장하는 파일은 EXE 옆 `logs/`의 진단 로그뿐이다. 기존 선택 JSON은 읽거나 수정·이관·자동 삭제하지 않는다. 아래 선택 JSON/v1→v2 이전·재실행 복원·저장 오류 관련 설계 및 시험 기준은 과거 기록이며 현재 요구사항에서 제외한다. Space 선택, 필터 전환 중 선택 유지, 새 세션 자동 선택 금지, 기존 CLI/API 경계는 유지한다. 빌드 전체 정리 도구는 기존 사용자 파일을 보호하기 위한 구버전 data 보존만 유지하며 새로운 data는 생성하지 않는다.
 
 
+## 2026-12-21 · M3.1 독립 창
+
+기본 검사와 아래 명령은 GUI 창을 열지 않는다. `desktop`을 켠 테스트도 도움말·잘못된 UI 경로를 확인하고, 격리한 로컬 서버에 SSE 연결이 남아 있어도 종료 신호가 포트를 해제하는지 검사한다.
+
+```sh
+./build.sh
+cargo test --locked --features desktop
+cargo clippy --all-targets --locked --features desktop -- -D warnings
+plutil -lint 'target/release/Codex Monitor.app/Contents/Info.plist'
+codesign --verify --strict 'target/release/Codex Monitor.app'
+```
+
+**선택 검사에는 실제 창 두 개가 열린다. 다른 앱에서 입력 중일 때 실행하지 않는다.** [독립 창 검사](../tests/desktop.py)는 Mac의 릴리스 실행 파일과 M3의 테스트용 `websockets` 패키지를 사용한다. 창 검사를 명시한 경우만 실행한다.
+
+```sh
+PYTHONPATH=target/portable-tests/m3-tools python3 -B tests/desktop.py --show-windows
+```
+
+- 실행별 모의 소켓과 UI 복사본에서만 동작한다. 검사 코드는 복사본에만 추가한다. 초기 SSE, 키 없는 요청 거부, URL·웹 저장소, 세션 선택, 두벌식·영문 키 이벤트, 세로 화면, 대화, 외부 CSS 수정, 문서 재로드 후 선택 유지와 상세 요청을 검사한다.
+- 두 번째 프로세스 종료 후 첫 번째가 살아 있는지 확인한다. 테스트가 생성한 자식에만 SIGINT를 보낸다. 표준 출력에 링크가 없고 오류 출력에 키가 없는지 확인한다.
+- 수동 검증 항목은 Finder 더블클릭, 다른 앱 입력 중 강제 활성화 여부, 최소화 후 복귀, 실제 한글 입력기, `⌘R`, `⌘W`, `⌘Q`다. 기존 데몬이나 다른 모니터를 테스트 종료 대상으로 삼지 않는다.
+
 ## 2026-12-21 · M3 웹 대시보드
 
 아래 M2의 Rust 검사 명령을 그대로 실행한다. [웹 통합 테스트](../tests/web.rs)의 `tree_references_and_private_details_preserve_read_only_boundaries`가 참고 부모, 대기 플래그 우선순위, 독립적인 큐 갱신, 질문과 답변 ID 대조, 필터 적용 후 권한 회수와 공통 응답의 본문 제외를 확인한다. 실행 파일을 최신 소스로 다시 빌드한 후 브라우저 검사를 진행한다.

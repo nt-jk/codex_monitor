@@ -6,6 +6,51 @@ use serde_json::json;
 use std::fs;
 
 #[test]
+fn closing_a_window_stops_its_listener_even_with_an_open_stream() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpStream,
+    };
+    let root = test_dir();
+    let socket = root.path().join("missing.sock");
+    let (ready, address) = std::sync::mpsc::channel();
+    let (stop, stopped) = oneshot::channel();
+    let worker = std::thread::spawn(move || {
+        run_local(
+            socket,
+            Language::Eng,
+            Assets::new(None).unwrap(),
+            move |access| {
+                let _ = ready.send(access);
+            },
+            async {
+                let _ = stopped.await;
+            },
+        )
+    });
+    let access = address.recv_timeout(Duration::from_secs(5)).unwrap();
+    let host = access.origin.strip_prefix("http://127.0.0.1:").unwrap();
+    let endpoint = (Ipv4Addr::LOCALHOST, host.parse::<u16>().unwrap());
+    let mut stream = TcpStream::connect(endpoint).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        stream,
+        "GET /api/events HTTP/1.1\r\nHost: 127.0.0.1:{host}\r\nAuthorization: Bearer {}\r\n\r\n",
+        access.key
+    )
+    .unwrap();
+    let mut status = String::new();
+    let mut reader = BufReader::new(stream);
+    reader.read_line(&mut status).unwrap();
+    assert!(status.starts_with("HTTP/1.1 200"));
+    stop.send(()).unwrap();
+    worker.join().unwrap().unwrap();
+    assert!(TcpStream::connect(endpoint).is_err());
+}
+
+#[test]
 fn only_the_selected_asset_source_is_used() {
     let root = test_dir();
     assert!(Assets::new(Some(root.path())).is_err());

@@ -2,11 +2,20 @@
 name = "codex-session-probe"
 version = "0.5.0"
 edition = "2024"
+default-run = "codex-monitor"
 description = "Read-only monitor for an existing Codex App Server"
 
 [[bin]]
 name = "codex-monitor"
 path = "src/main.rs"
+
+[[bin]]
+name = "codex-monitor-app"
+path = "src/app.rs"
+required-features = ["desktop"]
+
+[features]
+desktop = ["dep:tao", "dep:wry", "dep:muda"]
 
 [dependencies]
 anyhow = "1"
@@ -23,6 +32,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt", "signal", "sync", "time"] }
 tungstenite = "0.26"
+tao = { version = "0.38", optional = true }
+wry = { version = "0.58", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", default-features = false, optional = true }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.1"

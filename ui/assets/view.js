@@ -92,7 +92,7 @@ function quota({weekly, status}) {
   }
 }
 
-export function header(state, editing, grouped, vertical) {
+export function header(state, { editing, grouped, vertical }, desktop) {
   const selected = state.scope === "selected";
   const count = state.selectedIds.length;
   $("#connection").dataset.level = state.connection;
@@ -131,7 +131,9 @@ export function header(state, editing, grouped, vertical) {
   columns[0].textContent = t("세션", "Session");
   columns[1].textContent = t("상태", "Status");
   columns[4].textContent = t("확인 시각", "Checked");
-  $("#mode").textContent = t("읽기 전용 · 탭 간 선택 공유", "Read only · Selection shared across tabs");
+  $("#mode").textContent = desktop
+    ? t("읽기 전용 · 창별 독립 선택", "Read only · Selection per window")
+    : t("읽기 전용 · 탭 간 선택 공유", "Read only · Selection shared across tabs");
   $("#hints").replaceChildren();
   for (const [key, action] of [
     ["↑ ↓", t("이동","Move")], [selected ? "m" : "Space", t("선택", "Select")],
