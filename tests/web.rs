@@ -165,6 +165,7 @@ fn loopback_requires_run_key_valid_host_and_same_origin() {
     }
     app.open("POST", "/api/refresh", &format!("{host}{auth}"), "", 403);
     app.open("GET", "/api/events", &host, "", 403);
+    app.open("GET", "/api/detail?threadId=x", &host, "", 403);
     app.open("GET", "/api/snapshot?key=invalid", &host, "", 403);
     app.request("GET", "/api/snapshot?socket=other", "", 400);
     app.request("GET", "/api/history?threadId=hidden", "", 403);
@@ -349,6 +350,7 @@ fn sse_tabs_share_periodic_polls_and_reconnect_to_latest_selection() {
         monitored["sessions"][0]["checkedAt"]
     );
     assert_eq!(failed["sessions"][0]["historyAvailable"], false);
+    app.request("GET", "/api/detail?threadId=b", "", 403);
 }
 
 #[test]
@@ -395,4 +397,147 @@ fn simultaneous_history_pages_are_private_and_isolated() {
         reply(&mut b, &page, json!({"data":[],"nextCursor":"older"}));
         assert!(repeated.join().unwrap().is_empty());
     });
+}
+
+fn detail_when(app: &Web, ready: impl Fn(&Value) -> bool) -> Value {
+    let start = Instant::now();
+    loop {
+        let response = app.request("GET", "/api/detail?threadId=child", "", 200);
+        assert!(!response.contains("secret"));
+        let details: Value = serde_json::from_str(&response).unwrap();
+        if ready(&details) {
+            return details;
+        }
+        assert!(start.elapsed() < WAIT, "{details}");
+        thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[test]
+fn tree_references_and_private_details_preserve_read_only_boundaries() {
+    let dir = directory();
+    let socket = listener(&dir.path().join("web.sock"));
+    let app = Web::start(dir.path(), false);
+    let (mut ws, _quota, list) = begin(&socket);
+    let metadata = |ws: &mut MockSocket, list: Value| {
+        reply(ws, &list, json!({"data":["child"]}));
+        let req = receive(ws, "thread/read");
+        assert_eq!(req["params"]["threadId"], "child");
+        reply(
+            ws,
+            &req,
+            json!({"thread":{"id":"child","parentThreadId":"parent","createdAt":1,
+            "status":{"type":"active","activeFlags":["waitingOnUserInput","waitingOnApproval"]}}}),
+        );
+        let req = receive(ws, "thread/read");
+        assert_eq!(req["params"]["threadId"], "parent");
+        reply(
+            ws,
+            &req,
+            json!({"thread":{"id":"parent","createdAt":0,"status":{"type":"idle"},"preview":"private preview"}}),
+        );
+    };
+    metadata(&mut ws, list);
+    let mut events = app.events();
+    let state = event(&mut events, |s| s["connection"] == "ready");
+    assert_eq!(state["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        state["sessions"][0]["waits"],
+        json!(["approval", "userInput"])
+    );
+    assert_eq!(
+        state["tree"],
+        json!([
+            {"id":"parent","parentId":null,"reference":true},
+            {"id":"child","parentId":"parent","reference":false}
+        ])
+    );
+    for path in [
+        "/api/detail?threadId=parent",
+        "/api/history?threadId=parent",
+        "/api/detail?threadId=missing",
+    ] {
+        app.request("GET", path, "", 403);
+    }
+    app.request("GET", "/api/detail?threadId=child&path=x", "", 400);
+    app.request("GET", "/api/detail?threadId=", "", 400);
+    app.request(
+        "PUT",
+        "/api/selection",
+        r#"{"threadIds":["parent"],"range":"all","scope":"candidates","selectionVersion":0}"#,
+        422,
+    );
+    let loading = detail_when(&app, |_| true);
+    assert_eq!(loading["activity"]["status"], "loading");
+    let mut first = accept(&socket);
+    let mut second = accept(&socket);
+    let read = |ws: &mut MockSocket| -> Value {
+        serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap()
+    };
+    let a = read(&mut first);
+    let b = read(&mut second);
+    let (mut activity, turn, mut queue, queued) = if a["method"] == "thread/turns/list" {
+        (first, a, second, b)
+    } else {
+        (second, b, first, a)
+    };
+    assert_eq!(queued["method"], "thread/queue/list");
+    assert_eq!(
+        queued["params"],
+        json!({"threadId":"child","cursor":null,"limit":100})
+    );
+    reply(
+        &mut queue,
+        &queued,
+        json!({"data":[{"id":"q","text":"secret input"}],"nextCursor":"more"}),
+    );
+    let partial = detail_when(&app, |d| d["queue"]["status"] == "ready");
+    assert_eq!(partial["activity"]["status"], "loading");
+    assert_eq!(partial["queue"]["count"], 1);
+    assert_eq!(partial["queue"]["partial"], true);
+    let scan = |activity: &mut MockSocket, turn: Value, answered: bool| {
+        assert_eq!(turn["method"], "thread/turns/list");
+        assert_eq!(
+            turn["params"],
+            json!({"threadId":"child","cursor":null,"limit":1,"sortDirection":"desc","itemsView":"notLoaded"})
+        );
+        let running = json!({"data":[{"id":"t","status":"inProgress"}]});
+        reply(activity, &turn, running.clone());
+        let items = receive(activity, "thread/items/list");
+        assert_eq!(items["params"]["turnId"], "t");
+        let mut data = vec![
+            json!({"turnId":"t","item":{"type":"agentMessage","id":"msg","questions":[{"title":"private question","options":["yes","no"]}]}}),
+            json!({"turnId":"t","item":{"type":"commandExecution","id":"cmd","status":"inProgress","command":"secret command"}}),
+        ];
+        if answered {
+            data.push(json!({"turnId":"t","item":{"type":"userMessage","id":"reply","content":[{"type":"text",
+                "text":r#"<send_user_message_question_reply>[{"questionItemId":"msg","answer":"secret reply"}]</send_user_message_question_reply>"#}]}}));
+        }
+        reply(activity, &items, json!({"data":data}));
+        let check = receive(activity, "thread/turns/list");
+        reply(activity, &check, running);
+    };
+    scan(&mut activity, turn, false);
+    let result = detail_when(&app, |d| d["activity"]["status"] == "ready");
+    assert_eq!(result["activity"]["facts"]["command"], 1);
+    assert_eq!(
+        result["activity"]["questions"][0]["title"],
+        "private question"
+    );
+    assert_eq!(result, detail_when(&app, |_| true));
+    assert!(!app.snapshot().to_string().contains("private"));
+    app.request("POST", "/api/refresh", "", 202);
+    let list = receive(&mut ws, "thread/loaded/list");
+    metadata(&mut ws, list);
+    detail_when(&app, |_| true);
+    let turn = receive(&mut activity, "thread/turns/list");
+    scan(&mut activity, turn, true);
+    detail_when(&app, |d| d["activity"]["questions"] == json!([]));
+    app.request(
+        "PUT",
+        "/api/selection",
+        r#"{"threadIds":[],"range":"today","scope":"candidates","selectionVersion":0}"#,
+        200,
+    );
+    app.request("GET", "/api/detail?threadId=child", "", 403);
 }

@@ -18,7 +18,8 @@ pub(crate) fn short(value: &str) -> String {
     clean(value).chars().take(1024).collect()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Kind {
     Agent,
     Command,
@@ -470,6 +471,11 @@ struct Lane<T> {
 }
 impl<T> Lane<T> {
     fn tick(&mut self, ids: &[String]) {
+        self.poll(ids, ids);
+    }
+
+    // 여러 탭의 캐시는 공유하되 새 조회는 이번 요청의 대상에만 예약합니다.
+    fn poll(&mut self, ids: &[String], requested: &[String]) {
         self.entries.retain(|id, _| ids.contains(id));
         while let Ok(reply) = self.recv.try_recv() {
             self.busy = false;
@@ -486,7 +492,7 @@ impl<T> Lane<T> {
         if self.busy {
             return;
         }
-        if let Some(id) = ids
+        if let Some(id) = requested
             .iter()
             .filter(|id| {
                 self.entries
@@ -628,6 +634,11 @@ impl Monitor {
     pub(crate) fn tick(&mut self, ids: &[String]) {
         self.activity.tick(ids);
         self.queue.tick(ids);
+    }
+    pub(crate) fn poll_detail(&mut self, ids: &[String], requested: Option<&String>) {
+        let requested = requested.map_or(&[][..], std::slice::from_ref);
+        self.activity.poll(ids, requested);
+        self.queue.poll(ids, requested);
     }
     pub(crate) fn refresh(&mut self) {
         for entry in self.activity.entries.values_mut() {

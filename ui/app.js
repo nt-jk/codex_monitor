@@ -1,16 +1,14 @@
+import { $, t, header, visibleRows, list, detail, activity } from "./assets/view.js";
+import { openHistory, checkHistory, dialogKey } from "./assets/dialogs.js";
+
 // 인증 정보는 HTTP 경로와 브라우저 저장소에 쓰지 않는다.
 const key = location.hash.slice(1);
-const $ = (selector) => document.querySelector(selector);
-const dialog = $("#history");
-const t = (ko, en) => document.documentElement.lang === "ko" ? ko : en;
-const time = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Seoul", timeStyle: "medium" });
-const clock = (value) => value ? time.format(new Date(value)) : "—";
-const percent = (value) => value == null ? "—" : value + "%";
-const icons = { Working: "●", Ready: "✓", "Needs input": "?", Error: "×", Inactive: "○", Unavailable: "!", Stale: "~" };
-let state;
-let editing = false;
-let pageRequest;
-let historyId;
+const view = { editing: false, vertical: false, grouped: true, collapsed: new Set(), focus: null, detail: null };
+let state, rows = [], online = false;
+let detailId, detailRequest, detailTimer, detailVersion;
+const current = () => rows.find(row => row.id === view.focus);
+const focusedTitle = () => $('#rows .title[tabindex="0"]');
+const notice = text => { $("#notice").textContent = text; };
 
 async function request(path, options = {}) {
   const headers = { Authorization: "Bearer " + key };
@@ -20,87 +18,86 @@ async function request(path, options = {}) {
   return response;
 }
 
-function update(next) {
-  if (state && next.revision <= state.revision) return;
-  state = next;
-  if (dialog.open && !state.sessions.some(s => s.id === historyId && s.historyAvailable)) {
-    dialog.close();
+function stopDetail() {
+  clearTimeout(detailTimer);
+  detailRequest?.abort();
+  detailId = detailVersion = detailRequest = null;
+  $("#activity").replaceChildren();
+}
+
+// 독립된 상세 조회는 열린 동안에만 유지한다. 닫히거나 다른 대상을 열면 이전 결과를 버린다.
+async function pollDetail() {
+  const id = detailId = view.detail;
+  const controller = detailRequest = new AbortController();
+  let delay = 2000;
+  try {
+    const query = new URLSearchParams({threadId: id});
+    const data = await (await request("detail?" + query, { signal: controller.signal })).json();
+    if (controller.signal.aborted || data.threadId !== id) return;
+    const s = rows.find(s => s.id === id);
+    const version = JSON.stringify([s.waits, data]);
+    if (detailVersion !== version) {
+      activity(data, s);
+      detailVersion = version;
+    }
+    if ([data.activity.status, data.queue.status].includes("loading")) delay = 400;
+  } catch {
+    if (controller.signal.aborted) return;
+    detailVersion = null;
+    $("#activity").textContent = t("추가 정보 조회 실패 · 다시 시도 중", "Details unavailable · retrying");
   }
+  detailTimer = setTimeout(pollDetail, delay);
+}
+
+function update(next) {
+  if (!online || state && next.revision <= state.revision) return;
+  if (state?.scope !== next.scope) {
+    view.detail = null;
+    view.grouped = next.scope === "candidates";
+    view.vertical = next.scope === "selected" && !!view.startVertical;
+    view.collapsed.clear();
+  }
+  state = next;
+  checkHistory(state.sessions);
   document.documentElement.lang = state.language;
   render();
 }
 
 function render() {
-  const selected = state.scope === "selected";
-  const count = state.selectedIds.length;
-  const connected = state.connection === "ready";
-  $("#connection").dataset.level = state.connection;
-  $("#connection").textContent = {
-    ready: t("연결됨", "Connected"), loading: t("연결 중", "Connecting"),
-    unavailable: t("데몬 연결 실패", "Daemon unavailable")
-  }[state.connection];
-  $("#heading").textContent = selected ? t("모니터링", "Monitoring") : t("세션 선택", "Select sessions");
-  $("#quota").textContent = t("주간 잔여량  ", "Weekly remaining  ") + (state.quota.weekly.map(w =>
-    w.label + " " + (w.remaining == null ? t("갱신 지연", "Stale") : percent(w.remaining))
-  ).join(" · ") || { loading: "…", unavailable: t("조회 실패", "Unavailable"), missing: "—" }[state.quota.status]);
-  $("#range").setAttribute("aria-label", t("조회 기간", "Date range"));
-  const ranges = [t("전체 기간", "All dates"), t("오늘", "Today"), t("최근 7일", "Last 7 days"), t("최근 1개월", "Last month")];
-  [...$("#range").options].forEach((el, i) => { el.text = ranges[i]; });
-  $("#range").value = state.range;
-  $("#range").disabled = selected || editing;
-  $("#count").textContent = t("선택 " + count + "개", count + " selected") +
-    (state.outsideFilter && !selected ? t(" · 기간 밖 ", " · Outside range ") + state.outsideFilter : "");
-  $("#switch").textContent = selected ? t("선택 변경", "Edit selection") : t("모니터링", "Monitor");
-  $("#switch").disabled = editing || !selected && !count;
-  $("#refresh span").textContent = state.refreshing ? t("갱신 중", "Updating") : t("새로고침", "Refresh");
-  $("#refresh").disabled = state.refreshing;
-  $("#mode").textContent = t("읽기 전용 · 이 실행의 모든 탭에서 선택 공유", "Read only · Selection shared across tabs");
-  $("#timestamp").textContent = t("최근 조회 ", "Last check ") + clock(state.updatedAt) + " KST";
-  const columns = $("#columns").children;
-  columns[0].textContent = t("세션", "Session");
-  columns[1].textContent = t("상태", "Status");
-  columns[3].textContent = t("확인 시각", "Checked");
-  $("#empty").textContent = state.sessions.length ? "" : connected
-    ? t("이 기간에 표시할 세션이 없습니다.", "No sessions in this date range.")
-    : state.connection === "loading" ? t("세션을 불러오는 중…", "Loading sessions…")
-    : t("실행 중인 Codex 데몬에 연결할 수 없습니다. 자동으로 다시 시도합니다.", "Cannot reach the Codex daemon. Retrying automatically.");
-  // 불필요한 DOM 교체를 피해 자동 갱신 중에도 포커스와 스크롤을 유지한다.
-  const rows = $("#rows");
-  const existing = new Map([...rows.children].map(el => [el.dataset.id, el]));
-  state.sessions.forEach((session, index) => {
-    const row = existing.get(session.id) || $("#session").content.firstElementChild.cloneNode(true);
-    row.dataset.id = session.id;
-    existing.delete(session.id);
-    const pick = row.querySelector("input");
-    pick.checked = state.selectedIds.includes(session.id);
-    pick.disabled = selected || editing || !session.selectable;
-    const name = session.title || session.id;
-    row.querySelector("b").textContent = name;
-    row.querySelector("b").title = name;
-    row.querySelector("small").textContent = [session.model, session.effort].filter(Boolean).join(" · ") || "—";
-    const status = row.querySelector(".status");
-    status.dataset.status = session.status;
-    status.textContent = (icons[session.status] || "·") + " " + session.status;
-    const progress = row.querySelector("progress");
-    progress.hidden = session.contextRemaining == null;
-    progress.value = session.contextRemaining ?? 0;
-    progress.dataset.level = progress.value < 20 ? "low" : progress.value < 50 ? "medium" : "high";
-    progress.setAttribute("aria-label", t("남은 Context", "Remaining context"));
-    row.querySelector(".context span").textContent = percent(session.contextRemaining);
-    row.querySelector("time").textContent = clock(session.checkedAt);
-    const open = row.querySelector("button");
-    open.textContent = t("대화", "Chat");
-    open.disabled = !session.historyAvailable;
-    open.onclick = () => openHistory(session.id, name);
-    if (row !== rows.children[index]) rows.insertBefore(row, rows.children[index] || null);
-  });
-  existing.forEach(row => row.remove());
+  if (!online) return;
+  const previous = rows.find(s => s.id === view.detail);
+  const hadFocus = $("#rows").contains(document.activeElement) || $("#detail").contains(document.activeElement);
+  rows = visibleRows(state, view.grouped, view.collapsed);
+  const parents = new Map(state.tree.map(n => [n.id, n.parentId]));
+  const visible = new Set(rows.map(s => s.id));
+  while (view.focus != null && !visible.has(view.focus)) view.focus = parents.get(view.focus);
+  view.focus ??= rows[0]?.id;
+  const inspected = rows.find(s => s.id === view.detail && !s.reference);
+  if (!inspected) view.detail = null;
+  $("main").hidden = false;
+  $("main").classList.toggle("vertical", view.vertical);
+  $("main").classList.toggle("monitor", state.scope === "selected");
+  $("#workspace").classList.toggle("split", !!inspected);
+  header(state, view.editing, view.grouped, view.vertical);
+  list(rows, state, view);
+  detail(inspected);
+  if (!inspected?.historyAvailable || detailId !== inspected.id ||
+      previous?.status !== inspected.status || String(previous?.waits) !== String(inspected.waits)) {
+    stopDetail();
+  }
+  if (inspected && !detailRequest) {
+    $("#activity").textContent = inspected.historyAvailable
+      ? t("추가 정보 조회 중…", "Loading details…") : t("추가 정보 조회 불가", "Details unavailable");
+    if (inspected.historyAvailable) pollDetail();
+  }
+  if (hadFocus && document.activeElement === document.body) focusedTitle()?.focus({preventScroll: true});
 }
 
 async function select(change) {
-  if (editing) return;
-  editing = true;
-  $("#notice").textContent = "";
+  if (view.editing || !online) return;
+  view.editing = true;
+  view.pendingIds = change.threadIds;
+  notice("");
   const body = JSON.stringify({
     threadIds: state.selectedIds, range: state.range, scope: state.scope,
     selectionVersion: state.selectionVersion, ...change
@@ -109,82 +106,146 @@ async function select(change) {
   try {
     update(await (await request("selection", { method: "PUT", body })).json());
   } catch (error) {
-    $("#notice").textContent = error.message === "409"
+    notice(error.message === "409"
       ? t("다른 탭에서 선택이 바뀌었습니다. 다시 선택하세요.", "Selection changed in another tab. Please try again.")
-      : t("선택을 변경할 수 없습니다.", "Could not change selection.");
+      : t("선택을 변경할 수 없습니다.", "Could not change selection."));
   } finally {
-    editing = false;
+    view.editing = false;
+    view.pendingIds = null;
     render();
   }
 }
 
-$("#rows").onchange = ({ target }) => {
-  const id = target.closest("li").dataset.id;
-  select({ threadIds: target.checked ? [...state.selectedIds, id] : state.selectedIds.filter(item => item !== id) });
-};
-$("#range").onchange = event => select({ range: event.target.value });
-$("#switch").onclick = () => select({ scope: state.scope === "selected" ? "candidates" : "selected" });
-$("#refresh").onclick = async () => {
-  $("#notice").textContent = "";
-  try {
-    await request("refresh", { method: "POST" });
-  } catch {
-    $("#notice").textContent = t("갱신 요청 실패", "Refresh failed");
-  }
-};
-
-function openHistory(id, name) {
-  historyId = id;
-  const seen = new Set();
-  const older = $("#older");
-  const messages = $("#messages");
-  $("#title").textContent = name;
-  $("#close").textContent = t("닫기", "Close");
-  older.textContent = t("이전 대화", "Older messages");
-  dialog.showModal();
-  async function load(cursor) {
-    pageRequest?.abort();
-    const controller = pageRequest = new AbortController();
-    const params = new URLSearchParams({ threadId: id });
-    if (cursor) params.set("cursor", cursor);
-    older.hidden = true;
-    messages.textContent = t("불러오는 중…", "Loading…");
-    try {
-      const page = await (await request("history?" + params, { signal: controller.signal })).json();
-      if (controller.signal.aborted) return;
-      messages.textContent = page.messages.length ? "" : t("표시할 메시지가 없습니다.", "No messages to show.");
-      for (const message of page.messages) {
-        const sender = document.createElement("b");
-        sender.textContent = message.role === "user" ? t("사용자", "You") : "Codex";
-        const text = document.createElement("p");
-        text.textContent = message.text + (message.truncated ? t("\n[일부 생략]", "\n[Truncated]") : "");
-        messages.append(sender, text);
-      }
-      messages.scrollTop = messages.scrollHeight;
-      if (page.nextCursor && !seen.has(page.nextCursor)) {
-        seen.add(page.nextCursor);
-        older.hidden = false;
-        older.onclick = () => load(page.nextCursor);
-      }
-    } catch (error) {
-      if (!controller.signal.aborted) messages.textContent = error.message === "501"
-        ? t("대화 조회를 지원하지 않습니다.", "History is unsupported.")
-        : t("대화를 읽을 수 없습니다.", "Could not read history.");
-    }
-  }
-  load();
+function toggle(s) {
+  if (state.scope === "selected" || !s?.selectable) return;
+  const ids = state.selectedIds;
+  select({threadIds: ids.includes(s.id) ? ids.filter(id => id !== s.id) : [...ids, s.id]});
 }
 
-$("#close").onclick = () => dialog.close();
-dialog.onclose = () => {
-  pageRequest?.abort();
-  historyId = null;
-  $("#messages").replaceChildren();
-  $("#older").onclick = null;
-  $("#title").textContent = "";
+function switchMode(vertical) {
+  if (view.editing) return;
+  if (state.scope === "candidates") {
+    if (!state.selectedIds.length) return notice(t("먼저 세션을 선택하세요.", "Select a session first."));
+    view.startVertical = vertical;
+    select({scope: "selected"}).finally(() => { view.startVertical = false; });
+  } else if (vertical) {
+    view.vertical = !view.vertical;
+    render();
+  } else select({scope: "candidates"});
+}
+
+function fold(s) {
+  if (!s?.branch) return;
+  if (view.collapsed.has(s.id)) view.collapsed.delete(s.id);
+  else view.collapsed.add(s.id);
+  render();
+}
+
+function inspect(s) {
+  if (!s) return;
+  if (s.reference) return fold(s);
+  const opening = view.detail !== s.id;
+  view.detail = opening ? s.id : null;
+  render();
+  if (!opening) focusedTitle()?.focus();
+  else if ($("#list").offsetWidth === 0) {
+    $("#back").focus({preventScroll: true});
+    $("#detail").scrollIntoView({block: "start"});
+  }
+}
+
+function moveTo(s) {
+  if (!s) return;
+  view.focus = s.id;
+  if (view.detail) view.detail = s.reference ? null : s.id;
+  render();
+  if ($("#list").offsetWidth) focusedTitle()?.focus();
+}
+
+$("#rows").onfocusin = event => {
+  const row = event.target.closest("li");
+  if (row && view.focus !== row.dataset.id) {
+    if (focusedTitle()) focusedTitle().tabIndex = -1;
+    view.focus = row.dataset.id;
+    row.querySelector(".title").tabIndex = 0;
+  }
+};
+$("#rows").onclick = event => {
+  const row = event.target.closest("li");
+  if (!row) return;
+  view.focus = row.dataset.id;
+  const s = current();
+  if (event.target.closest("input")) toggle(s);
+  else if (event.target.closest(".fold")) fold(s);
+  else if (event.target.closest(".conversation")) openHistory(s, request);
+  else inspect(s);
+};
+$("#range").onchange = event => select({ range: event.target.value });
+$("#switch").onclick = () => switchMode(false);
+$("#vertical").onclick = () => switchMode(true);
+$("#group").onclick = () => { view.grouped = !view.grouped; render(); };
+$("#back").onclick = () => { view.detail = null; render(); focusedTitle()?.focus(); };
+$("#chat").onclick = () => openHistory(rows.find(s => s.id === view.detail), request);
+$("#refresh").onclick = async () => {
+  notice("");
+  try {
+    await request("refresh", {method: "POST"});
+    if (detailRequest) {
+      stopDetail();
+      render();
+    }
+  } catch { notice(t("갱신 요청 실패", "Refresh failed")); }
 };
 
-// 서버가 보낸 한 줄 JSON 이벤트만 읽는다. 연결을 다시 열면 최신 전체 상태부터 온다.
+// keydown 한 곳에서 처리하고 조합 중·반복 입력과 브라우저 조합키는 건드리지 않는다.
+const dubeolsik = { "ㅂ":"q", "ㄱ":"r", "ㄹ":"f", "ㅎ":"g", "ㅊ":"c", "ㅍ":"v", "ㅡ":"m", "ㅜ":"n", "ㅔ":"p" };
+document.addEventListener("keydown", event => {
+  if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.defaultPrevented) return;
+  const raw = event.key === "Process" && /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key;
+  const key = dubeolsik[raw] || raw;
+  if (event.repeat && !key.startsWith("Arrow")) return;
+  if (dialogKey(key, request)) { event.preventDefault(); return; }
+  if (!online || !state || $("dialog[open]") || event.target.matches("textarea, [contenteditable]")) return;
+  if (event.target.matches("select") && (key.startsWith("Arrow") || ["Escape", "Enter", " "].includes(key))) return;
+  const s = current();
+  switch (key) {
+    case "r": $("#refresh").click(); break;
+    case "g": $("#group").click(); break;
+    case "v": switchMode(true); break;
+    case "m": switchMode(false); break;
+    case "c": openHistory(view.detail ? rows.find(row => row.id === view.detail) : s, request); break;
+    case "f": {
+      const picker = $("#range");
+      if (!picker.disabled) select({range: picker.options[(picker.selectedIndex + 1) % picker.length].value});
+      break;
+    }
+    case "q": case "Escape":
+      if (view.detail) $("#back").click();
+      else if (state.scope === "selected") switchMode(false);
+      else notice("");
+      break;
+    case "ArrowUp": case "ArrowDown":
+      moveTo(rows[rows.indexOf(s) + (key === "ArrowDown" ? 1 : -1)]);
+      break;
+    case "ArrowRight": case "ArrowLeft":
+      if (!s || !view.grouped) return;
+      if (s.branch && view.collapsed.has(s.id) === (key === "ArrowRight")) fold(s);
+      else moveTo(rows.find(row => key === "ArrowRight" ? row.parentId === s.id : row.id === s.parentId));
+      break;
+    case "Enter":
+      if (event.target.closest("button")) return;
+      inspect(s);
+      break;
+    case " ":
+      if (event.target.closest("input, button:not(.title)")) return;
+      toggle(s);
+      break;
+    default: return;
+  }
+  event.preventDefault();
+});
+
+// 연결을 다시 열면 최신 전체 상태부터 온다. 이전 화면의 상세나 대화는 재사용하지 않는다.
 async function connect() {
   while (true) {
     const controller = new AbortController();
@@ -194,32 +255,38 @@ async function connect() {
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
       let buffer = "";
       while (true) {
-        const { value, done } = await reader.read();
+        const {value, done} = await reader.read();
         if (done) break;
         buffer += value;
         const lines = buffer.split("\n");
         buffer = lines.pop();
         for (const line of lines) {
           if (!line.startsWith("data:")) continue;
-          update(JSON.parse(line.slice(5)));
-          $("#panel").hidden = false;
-          $("#panel").inert = false;
-          if ($("#connection").dataset.level === "offline") render();
+          const next = JSON.parse(line.slice(5));
+          if (!online) {
+            online = true;
+            $("main").inert = false;
+            if (next.revision === state?.revision) render();
+          }
+          update(next);
         }
       }
     } catch (error) {
       if (error.message === "403") {
-        $("#panel").hidden = true;
-        dialog.close();
+        $("main").hidden = true;
         $("#connection").dataset.level = "unavailable";
         $("#connection").textContent = t("접근 거부", "Access denied");
-        $("#notice").textContent = "터미널에 표시된 전체 주소를 여세요. Open the full link printed in your terminal.";
+        notice("터미널에 표시된 전체 주소를 여세요. Open the full link printed in your terminal.");
         return;
       }
     } finally {
       controller.abort();
+      online = false;
+      stopDetail();
+      checkHistory([]);
+      $("main").inert = true;
+      $("#refresh").disabled = true;
     }
-    $("#panel").inert = true;
     $("#connection").dataset.level = "offline";
     $("#connection").textContent = t("다시 연결 중", "Reconnecting");
     await new Promise(resolve => setTimeout(resolve, 2000));

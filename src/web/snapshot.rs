@@ -2,7 +2,8 @@
 use crate::{
     backend::{Monitor, RateLimitUpdate, Scope, Targets},
     i18n::Language,
-    model::{Range, clean},
+    model::{Range, Thread, WaitReason, clean},
+    tree,
 };
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -21,7 +22,19 @@ pub(super) struct Snapshot {
     refreshing: bool,
     updated_at: Option<DateTime<Utc>>,
     sessions: Vec<Session>,
+    tree: Vec<Node>,
     quota: Quota,
+}
+
+// 트리의 순서와 관계는 TUI와 공유합니다. 참고 부모는 sessions 및 조회 권한에 포함되지 않습니다.
+#[derive(Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Node {
+    id: String,
+    parent_id: Option<String>,
+    reference: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
 }
 
 #[derive(Serialize, PartialEq)]
@@ -30,6 +43,7 @@ struct Session {
     id: String,
     title: Option<String>,
     status: &'static str,
+    waits: Vec<&'static str>,
     checked_at: Option<DateTime<Utc>>,
     created_at: Option<i64>,
     model: Option<String>,
@@ -56,6 +70,14 @@ struct Window {
 
 fn summary(text: &str) -> String {
     clean(&text.chars().take(256).collect::<String>())
+}
+
+fn title(thread: &Thread) -> Option<String> {
+    thread
+        .name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .map(summary)
 }
 
 impl Quota {
@@ -99,6 +121,19 @@ impl Snapshot {
 
     pub fn new(monitor: &Monitor, targets: Targets, now: DateTime<Utc>, lang: Language) -> Self {
         let state = monitor.state();
+        let tree = tree::rows(&targets.ids, &state.threads)
+            .into_iter()
+            .map(|node| Node {
+                title: if node.reference {
+                    state.threads.get(&node.id).and_then(title)
+                } else {
+                    None
+                },
+                reference: node.reference,
+                id: node.id,
+                parent_id: node.parent,
+            })
+            .collect();
         let sessions = targets
             .ids
             .into_iter()
@@ -106,10 +141,16 @@ impl Snapshot {
                 let row = state.session(&id, now);
                 let thread = row.thread;
                 Session {
-                    title: thread
-                        .and_then(|t| t.name.as_deref())
-                        .filter(|s| !s.trim().is_empty())
-                        .map(summary),
+                    title: thread.and_then(title),
+                    waits: thread
+                        .filter(|_| row.available)
+                        .into_iter()
+                        .flat_map(Thread::waits)
+                        .map(|reason| match reason {
+                            WaitReason::Approval => "approval",
+                            WaitReason::UserInput => "userInput",
+                        })
+                        .collect(),
                     status: row.status,
                     checked_at: row.checked,
                     created_at: thread.map(|t| t.created_at),
@@ -143,6 +184,7 @@ impl Snapshot {
             refreshing: monitor.refreshing(),
             updated_at: state.last_update,
             sessions,
+            tree,
             quota: Quota::new(state.quota.as_ref(), now),
         }
     }

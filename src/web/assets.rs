@@ -88,6 +88,11 @@ impl Assets {
                 "index.html" => include_bytes!("../../ui/index.html"),
                 "app.js" => include_bytes!("../../ui/app.js"),
                 "style.css" => include_bytes!("../../ui/style.css"),
+                "assets/theme.css" => include_bytes!("../../ui/assets/theme.css"),
+                "assets/view.js" => include_bytes!("../../ui/assets/view.js"),
+                "assets/dialogs.js" => include_bytes!("../../ui/assets/dialogs.js"),
+                "assets/icons.svg" => include_bytes!("../../ui/assets/icons.svg"),
+                "assets/mark.svg" => include_bytes!("../../ui/assets/mark.svg"),
                 _ => bail!("Unknown embedded asset"),
             };
             return Ok(bytes.to_vec());

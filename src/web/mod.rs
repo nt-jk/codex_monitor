@@ -1,6 +1,7 @@
 //! 한 웹 프로세스의 모든 요청은 같은 모니터를 봅니다. 웹 명령만 루프백 리스너를 엽니다.
 mod assets;
 mod conversation;
+mod detail;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -56,6 +57,7 @@ struct SelectionChange {
 }
 
 enum Control {
+    Detail(String, oneshot::Sender<Option<serde_json::Value>>),
     Select(
         SelectionChange,
         oneshot::Sender<Result<Arc<Snapshot>, StatusCode>>,
@@ -105,6 +107,7 @@ async fn serve(socket: PathBuf, lang: Language, assets: Assets) -> Result<()> {
         .route("/api/selection", put(selection))
         .route("/api/refresh", post(refresh))
         .route("/api/history", get(conversation::history))
+        .route("/api/detail", get(detail::detail))
         .fallback(get(asset))
         .layer(DefaultBodyLimit::max(64 * 1024))
         .layer(middleware::from_fn_with_state(app.clone(), guard))
@@ -138,11 +141,13 @@ async fn drive(
     let mut version = 0;
     loop {
         let mut reply = None;
+        let mut detail = None;
         tokio::select! {
             _ = interval.tick() => {},
             command = commands.recv() => match command {
                 None => return Ok(()),
                 Some(Control::Refresh) => monitor.refresh(),
+                Some(Control::Detail(id, sender)) => detail = Some((id, sender)),
                 Some(Control::Select(change, sender)) => {
                     if change.selection_version != version {
                         let _ = sender.send(Err(StatusCode::CONFLICT));
@@ -159,6 +164,13 @@ async fn drive(
         }
         let now = Utc::now();
         let targets = monitor.tick_summary(now)?;
+        let requested = detail.as_ref().map(|(id, _)| id);
+        let allowed = monitor.poll_detail(&targets, requested, now);
+        if let Some((id, sender)) = detail {
+            let result = allowed
+                .then(|| detail::render(monitor.activity(), &id, monitor.state().threads.get(&id)));
+            let _ = sender.send(result);
+        }
         let mut next = Snapshot::new(&monitor, targets, now, lang);
         next.selection_version = version;
         let current = publish.borrow().clone();
@@ -206,7 +218,9 @@ fn allowed(app: &App, request: &Request) -> bool {
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     let mut response = if !allowed(&app, &request) {
         StatusCode::FORBIDDEN.into_response()
-    } else if request.uri().query().is_some() && request.uri().path() != "/api/history" {
+    } else if request.uri().query().is_some()
+        && !matches!(request.uri().path(), "/api/history" | "/api/detail")
+    {
         StatusCode::BAD_REQUEST.into_response()
     } else {
         next.run(request).await

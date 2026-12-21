@@ -1,0 +1,30 @@
+:root {
+  color-scheme: dark;
+  --bg: #0f1115;
+  --panel: #171a20;
+  --well: #13161b;
+  --border: #2d313a;
+  --stroke: #414853;
+  --hover: #20242c;
+  --ink: #f1f4f8;
+  --soft: #c2cad5;
+  --muted: #9ca7b7;
+  --accent: #65e1bb;
+  --active: #87b6ff;
+  --warn: #ffca72;
+  --error: #ff9299;
+  --radius: .875rem;
+  --gap: 1.25rem;
+  --pad: 1.4rem;
+  --mono: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  font: 100%/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  font-variant-numeric: tabular-nums;
+  background: var(--bg);
+  color: var(--ink);
+}
+@media (max-width: 42rem) {
+  :root { --pad: 1rem; --gap: .9rem; }
+}
+@media (prefers-contrast: more) {
+  :root { --stroke: #b7c0ce; --border: #878f9b; --soft: white; --muted: #d6deea; }
+}

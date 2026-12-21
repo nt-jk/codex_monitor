@@ -281,6 +281,19 @@ impl Monitor {
     pub fn activity(&self) -> &activity::Monitor {
         &self.activity
     }
+
+    /// 웹 상세 요청만 추가 조회합니다. 참고 부모, 필터 밖, 지연·실패 세션은 허용하지 않습니다.
+    pub fn poll_detail(
+        &mut self,
+        targets: &Targets,
+        id: Option<&String>,
+        now: DateTime<Utc>,
+    ) -> bool {
+        let requested =
+            id.filter(|id| targets.ids.contains(id) && self.state.session(id, now).available);
+        self.activity.poll_detail(&targets.ids, requested);
+        requested.is_some()
+    }
     pub fn selection(&self) -> &Selection {
         &self.selection
     }

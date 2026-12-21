@@ -10,11 +10,22 @@ fn only_the_selected_asset_source_is_used() {
     let root = test_dir();
     assert!(Assets::new(Some(root.path())).is_err());
     let embedded = Assets::new(None).unwrap();
-    for path in ["index.html", "app.js", "style.css"] {
+    let paths = [
+        "index.html",
+        "app.js",
+        "style.css",
+        "assets/theme.css",
+        "assets/view.js",
+        "assets/dialogs.js",
+        "assets/icons.svg",
+        "assets/mark.svg",
+    ];
+    fs::create_dir(root.path().join("assets")).unwrap();
+    for path in paths {
         fs::write(root.path().join(path), embedded.read(path).unwrap()).unwrap();
     }
     let external = Assets::new(Some(root.path())).unwrap();
-    for path in ["index.html", "app.js", "style.css"] {
+    for path in paths {
         assert_eq!(external.read(path).unwrap(), embedded.read(path).unwrap());
     }
     fs::write(root.path().join("style.css"), "body{color:red}").unwrap();
