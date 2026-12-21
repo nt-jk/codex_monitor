@@ -1,11 +1,6 @@
-//! TUI 조회 worker와 화면 조합 함수를 모의 서버/TestBackend로 검증합니다.
-//! 대부분은 격리된 시험 소켓만 사용하며 실제 데몬 검증은 ignored 함수 한 개로 분리합니다.
-
 //! TestBackend는 메모리의 문자/색상 셀을 검사하므로 실제 키 입력이나 터미널 테마의 육안 시험과 다릅니다.
 use super::*;
 use serde_json::Value;
-use std::{io, thread};
-use tungstenite::{Message, WebSocket};
 
 #[test]
 fn session_role_badges_remain_visible_in_grouped_and_flat_views() {
@@ -52,26 +47,15 @@ fn session_role_badges_remain_visible_in_grouped_and_flat_views() {
     assert_eq!(threads["child"].title(), "Same title");
 }
 
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
-#[cfg(windows)]
-use uds_windows::{UnixListener, UnixStream};
-
-const WAIT: Duration = Duration::from_secs(12);
-type MockSocket = WebSocket<UnixStream>;
-
 #[test]
 fn close_keys_unwind_conversation_and_details_before_leaving_list() {
     for code in [KeyCode::Char('q'), KeyCode::Char('ㅂ'), KeyCode::Esc] {
         // 조회 중/정상/오류 상태 모두 네트워크 응답을 기다리지 않고 대화를 닫아야 합니다.
         for state in ["loading", "loaded", "error"] {
-            let mut view = crate::history::View::new("thread-under-test".into());
+            let mut view = conversation::View::new("thread-under-test".into());
             view.busy = state == "loading";
             if state == "loaded" {
-                view.page = Some(crate::history::Page {
-                    messages: vec!["stored message".into()],
-                    next: None,
-                });
+                view.body = Some("stored message".into());
             } else if state == "error" {
                 view.error = Some("history unavailable".into());
             }
@@ -107,7 +91,7 @@ fn ctrl_c_quits_from_lists_details_and_conversation() {
     for conversation in [false, true] {
         for details in [false, true] {
             let mut history =
-                conversation.then(|| crate::history::View::new("thread-under-test".into()));
+                conversation.then(|| conversation::View::new("thread-under-test".into()));
             let mut expanded = details.then(|| "thread-under-test".into());
             assert_eq!(
                 handle_close_key(
@@ -124,7 +108,7 @@ fn ctrl_c_quits_from_lists_details_and_conversation() {
 #[test]
 fn closing_conversation_without_details_returns_to_list_then_quits() {
     for code in [KeyCode::Char('q'), KeyCode::Char('ㅂ')] {
-        let mut history = Some(crate::history::View::new("thread-under-test".into()));
+        let mut history = Some(conversation::View::new("thread-under-test".into()));
         let mut expanded = None;
         let key = KeyEvent::new(code, KeyModifiers::NONE);
         assert_eq!(
@@ -141,7 +125,7 @@ fn closing_conversation_without_details_returns_to_list_then_quits() {
 
 #[test]
 fn unrelated_and_nonpress_keys_do_not_close_views() {
-    let mut history = Some(crate::history::View::new("thread-under-test".into()));
+    let mut history = Some(conversation::View::new("thread-under-test".into()));
     let mut expanded = Some("thread-under-test".into());
     for code in [KeyCode::Char('c'), KeyCode::Char('n'), KeyCode::Down] {
         assert_eq!(
@@ -255,279 +239,6 @@ fn role_badges_and_updated_column_fit_grouped_and_flat_rows() {
             }
         }
     }
-}
-
-struct Harness {
-    // TempDir가 여기 남아 있어야 worker 종료 전 시험 소켓의 폴더가 자동 삭제되지 않습니다.
-    _dir: tempfile::TempDir,
-    path: PathBuf,
-    commands: mpsc::Sender<Query>,
-    updates: mpsc::Receiver<Update>,
-    handle: thread::JoinHandle<()>,
-}
-impl Harness {
-    /// 테스트 전용 소켓 경로와 채널을 만들고 실제 세션 worker를 별도 스레드에서 시작합니다.
-    fn new() -> Self {
-        let dir = crate::storage::test_dir();
-        let path = dir.path().join("mock.sock");
-        let (commands, receiver) = mpsc::channel();
-        let (sender, updates) = mpsc::channel();
-        let socket = path.clone();
-        let handle = thread::spawn(move || worker(socket, receiver, sender));
-        Self {
-            _dir: dir,
-            path,
-            commands,
-            updates,
-            handle,
-        }
-    }
-    /// 가짜 선택 ID로 조회 한 번을 요청하고 제한 시간 안에 Update를 받습니다.
-    /// 자동 5초 주기를 기다리는 대신 채널로 다음 조회를 직접 주입합니다.
-    fn query(&self, candidates: bool) -> Update {
-        self.commands
-            .send(Query {
-                candidates,
-                selected: vec!["mock-selected".into()],
-            })
-            .unwrap();
-        self.updates
-            .recv_timeout(WAIT)
-            .expect("Worker did not finish query within test deadline")
-    }
-    /// 조회 송신 채널을 닫아 worker의 recv 루프를 끝내고 join으로 종료를 기다립니다.
-    /// self를 값으로 받아 테스트 자원 소유권도 함께 정리합니다.
-    fn finish(self) {
-        drop(self.commands);
-        self.handle.join().unwrap();
-    }
-}
-
-/// 테스트 소켓만 열고 비차단 accept를 설정합니다. 실제 Codex 소켓은 사용하지 않습니다.
-fn listener(path: &std::path::Path) -> UnixListener {
-    let listener = UnixListener::bind(path).unwrap();
-    listener.set_nonblocking(true).unwrap();
-    listener
-}
-/// 제한 시간 동안 시험 연결을 기다린 뒤 WebSocket과 initialize/initialized를 처리합니다.
-fn accept(listener: &UnixListener) -> MockSocket {
-    let deadline = Instant::now() + WAIT;
-    let stream = loop {
-        match listener.accept() {
-            Ok((stream, _)) => break stream,
-            Err(error)
-                if error.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline =>
-            {
-                thread::sleep(Duration::from_millis(10))
-            }
-            result => panic!("Mock accept failed or timed out: {result:?}"),
-        }
-    };
-    stream.set_nonblocking(false).unwrap();
-    stream.set_read_timeout(Some(WAIT)).unwrap();
-    stream.set_write_timeout(Some(WAIT)).unwrap();
-    let mut ws = tungstenite::accept(stream).unwrap();
-    let request = receive(&mut ws, "initialize");
-    reply(&mut ws, &request, json!({"userAgent":"codex/0.167.1"}));
-    receive(&mut ws, "initialized");
-    ws
-}
-/// 모의 서버가 받은 메서드를 예상값과 비교해 뜻밖의 요청이 있으면 테스트를 실패시킵니다.
-fn receive(ws: &mut MockSocket, method: &str) -> Value {
-    let request: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
-    assert_eq!(
-        request["method"], method,
-        "Unexpected/mutating method in read-only recovery test"
-    );
-    request
-}
-/// 요청 ID에 대응하는 JSON-RPC 성공 응답을 모의 소켓에 보냅니다.
-fn reply(ws: &mut MockSocket, request: &Value, result: Value) {
-    ws.send(Message::Text(
-        json!({"id":request["id"],"result":result})
-            .to_string()
-            .into(),
-    ))
-    .unwrap();
-}
-/// Loaded 목록 조회를 받고 고정된 가짜 Thread ID 하나를 응답합니다.
-fn list(ws: &mut MockSocket) {
-    let request = receive(ws, "thread/loaded/list");
-    reply(
-        ws,
-        &request,
-        json!({"data":["mock-selected"],"nextCursor":null}),
-    );
-}
-/// includeTurns:false와 가짜 ID를 확인한 뒤 Working 또는 Ready 메타데이터를 응답합니다.
-fn read(ws: &mut MockSocket, active: bool) {
-    let request = receive(ws, "thread/read");
-    assert_eq!(
-        request["params"],
-        json!({"threadId":"mock-selected","includeTurns":false})
-    );
-    let status = if active {
-        json!({"type":"active","activeFlags":[]})
-    } else {
-        json!({"type":"idle"})
-    };
-    reply(
-        ws,
-        &request,
-        json!({"thread":{"id":"mock-selected","createdAt":0,"status":status}}),
-    );
-}
-/// worker 결과에 전체 오류가 없고 기대한 단일 세션 상태가 있는지 공통 검사합니다.
-fn success(update: &Update, expected: &str) {
-    assert!(
-        update.error.is_none(),
-        "Unexpected query failure: {:?}",
-        update.error
-    );
-    assert_eq!(update.rows.len(), 1);
-    assert_eq!(update.rows[0].0, "mock-selected");
-    assert_eq!(update.rows[0].1.as_ref().unwrap().label(), expected);
-}
-
-#[test]
-fn mock_tree_reads_parent_metadata_without_adding_loaded_or_selected_targets() {
-    let harness = Harness::new();
-    let listener = listener(&harness.path);
-    let server = thread::spawn(move || {
-        let mut ws = accept(&listener);
-        list(&mut ws);
-        let child = receive(&mut ws, "thread/read");
-        assert_eq!(
-            child["params"],
-            json!({"threadId":"mock-selected","includeTurns":false})
-        );
-        reply(
-            &mut ws,
-            &child,
-            json!({"thread":{"id":"mock-selected","createdAt":0,"status":{"type":"idle"},"source":{"subAgent":{"thread_spawn":{"parent_thread_id":"mock-parent"}}}}}),
-        );
-        let parent = receive(&mut ws, "thread/read");
-        assert_eq!(
-            parent["params"],
-            json!({"threadId":"mock-parent","includeTurns":false})
-        );
-        reply(
-            &mut ws,
-            &parent,
-            json!({"thread":{"id":"mock-parent","name":"부모 제목","createdAt":0,"status":{"type":"notLoaded"}}}),
-        );
-    });
-    let update = harness.query(true);
-    assert!(update.error.is_none());
-    assert_eq!(update.loaded.unwrap(), ["mock-selected"]);
-    assert_eq!(update.rows.len(), 2);
-    assert_eq!(update.rows[1].1.as_ref().unwrap().title(), "부모 제목");
-    assert!(update.token_usage.is_empty());
-    harness.finish();
-    server.join().unwrap();
-}
-
-#[test]
-/// 처음에는 소켓이 없다가 모의 서버가 생기면 다음 조회에서 복구되는지 검증합니다.
-fn mock_unavailable_endpoint_then_recovers() {
-    let harness = Harness::new();
-    let failed = harness.query(false);
-    assert!(failed.error.is_some());
-    assert!(failed.rows.is_empty()); // An error must not masquerade as an empty success.
-    let listener = listener(&harness.path);
-    let server = thread::spawn(move || read(&mut accept(&listener), false));
-    success(&harness.query(false), "Ready");
-    harness.finish();
-    server.join().unwrap();
-}
-
-#[test]
-/// Loaded 목록 조회 중 연결이 닫히면 새 핸드셰이크 후 목록·상태를 다시 읽는지 검증합니다.
-fn mock_loaded_list_disconnect_then_reinitializes_and_recovers() {
-    let harness = Harness::new();
-    let listener = listener(&harness.path);
-    let server = thread::spawn(move || {
-        let mut ws = accept(&listener);
-        list(&mut ws);
-        read(&mut ws, true);
-        receive(&mut ws, "thread/loaded/list");
-        ws.close(None).unwrap();
-        drop(ws);
-        let mut ws = accept(&listener); // Requires a fresh initialize/initialized.
-        list(&mut ws);
-        read(&mut ws, false);
-    });
-    success(&harness.query(true), "Working");
-    let failed = harness.query(true);
-    assert!(failed.error.is_some());
-    assert!(failed.rows.is_empty());
-    let recovered = harness.query(true);
-    success(&recovered, "Ready");
-    assert_eq!(recovered.loaded.unwrap(), ["mock-selected"]);
-    harness.finish();
-    server.join().unwrap();
-}
-
-#[derive(Clone, Copy)]
-enum Fault {
-    Close,
-    AbruptDrop,
-    NoResponse,
-}
-
-/// 연결 종료·갑작스러운 단절·무응답을 주입해 행 오류와 다음 조회 복구를 공통 검증합니다.
-/// 모니터 복구 중에는 후보 목록 조회가 없어야 하며 실제 데몬은 건드리지 않습니다.
-fn monitor_fault_then_recovery(fault: Fault) {
-    let harness = Harness::new();
-    let listener = listener(&harness.path);
-    let (release, held) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let mut ws = accept(&listener);
-        read(&mut ws, true);
-        receive(&mut ws, "thread/read");
-        match fault {
-            Fault::Close => ws.close(None).unwrap(),
-            Fault::AbruptDrop => {} // Drop without a WebSocket close frame.
-            Fault::NoResponse => held.recv_timeout(WAIT).unwrap(),
-        }
-        drop(ws);
-        let mut ws = accept(&listener);
-        read(&mut ws, false);
-    });
-    success(&harness.query(false), "Working");
-    let start = Instant::now();
-    let failed = harness.query(false);
-    assert!(failed.error.is_none()); // Per-thread error; the worker itself stays alive.
-    assert_eq!(failed.rows.len(), 1);
-    assert!(failed.rows[0].1.is_err()); // No stale Working value returned as a success.
-    if matches!(fault, Fault::NoResponse) {
-        assert!(
-            start.elapsed() >= Duration::from_secs(4),
-            "Expected production 5s read timeout"
-        );
-        release.send(()).unwrap();
-    }
-    let recovered = harness.query(false);
-    success(&recovered, "Ready");
-    assert!(recovered.loaded.is_none()); // Monitor reconnect never requests a candidate list.
-    harness.finish();
-    server.join().unwrap();
-}
-
-#[test]
-/// WebSocket Close 응답 후 모니터 조회가 새 연결에서 복구되는지 검증합니다.
-fn mock_monitor_close_then_recovers() {
-    monitor_fault_then_recovery(Fault::Close);
-}
-#[test]
-/// Close 프레임 없이 소켓이 끊겨도 모니터 조회가 복구되는지 검증합니다.
-fn mock_monitor_abrupt_disconnect_then_recovers() {
-    monitor_fault_then_recovery(Fault::AbruptDrop);
-}
-#[test]
-/// 운영 코드의 읽기 타임아웃을 거친 뒤 모니터 조회가 복구되는지 검증합니다.
-fn mock_monitor_timeout_then_recovers() {
-    monitor_fault_then_recovery(Fault::NoResponse);
 }
 
 /// 실제 터미널 대신 TestBackend 메모리 화면에 두 세션을 그립니다.
@@ -726,129 +437,6 @@ fn weekly_display_handles_unavailable_missing_expired_and_stale_values_in_both_l
 }
 
 #[test]
-/// 계정 응답을 보류한 동안 별도 연결의 세션 조회가 먼저 완료되는지 검증합니다.
-fn slow_quota_read_does_not_block_thread_monitoring() {
-    let harness = Harness::new();
-    let listener = listener(&harness.path);
-    let (pending, waiting) = mpsc::channel();
-    let (release, continue_quota) = mpsc::channel();
-    let server = thread::spawn(move || {
-        let mut quota_socket = accept(&listener);
-        let request = receive(&mut quota_socket, "account/rateLimits/read");
-        assert_eq!(request["params"], json!({"excludeResetCreditDetails":true}));
-        pending.send(()).unwrap();
-        let mut metadata_socket = accept(&listener);
-        read(&mut metadata_socket, false);
-        continue_quota.recv_timeout(WAIT).unwrap();
-        reply(&mut quota_socket, &request, quota_fixture(9, 1794997718));
-    });
-    let (commands, receiver) = mpsc::channel();
-    let (sender, results) = mpsc::channel();
-    let path = harness.path.clone();
-    let worker = thread::spawn(move || rate_limit_worker(path, receiver, sender));
-    commands.send(()).unwrap();
-    waiting.recv_timeout(WAIT).unwrap();
-    success(&harness.query(false), "Ready");
-    assert!(matches!(results.try_recv(), Err(mpsc::TryRecvError::Empty)));
-    release.send(()).unwrap();
-    let quota = results.recv_timeout(WAIT).unwrap();
-    assert_eq!(
-        quota.result.unwrap().weekly_windows()[0]
-            .1
-            .remaining_percent(),
-        91
-    );
-    drop(commands);
-    worker.join().unwrap();
-    harness.finish();
-    server.join().unwrap();
-}
-
-#[test]
-/// 계정 조회 오류 후 연결을 다시 만들고 안전한 메서드로 정상 한도를 받는지 검증합니다.
-fn quota_worker_reports_error_and_reconnects_without_mutating_methods() {
-    let dir = crate::storage::test_dir();
-    let path = dir.path().join("quota.sock");
-    let listener = listener(&path);
-    let server = thread::spawn(move || {
-        let mut ws = accept(&listener);
-        let request = receive(&mut ws, "account/rateLimits/read");
-        ws.send(Message::Text(
-            json!({"id":request["id"],"error":{"code":-1,"message":"temporarily unavailable"}})
-                .to_string()
-                .into(),
-        ))
-        .unwrap();
-        let mut recovered = accept(&listener);
-        let request = receive(&mut recovered, "account/rateLimits/read");
-        reply(&mut recovered, &request, quota_fixture(25, 1794997718));
-    });
-    let (commands, receiver) = mpsc::channel();
-    let (sender, results) = mpsc::channel();
-    let worker = thread::spawn(move || rate_limit_worker(path, receiver, sender));
-    commands.send(()).unwrap();
-    assert!(results.recv_timeout(WAIT).unwrap().result.is_err());
-    commands.send(()).unwrap();
-    assert_eq!(
-        results
-            .recv_timeout(WAIT)
-            .unwrap()
-            .result
-            .unwrap()
-            .weekly_windows()[0]
-            .1
-            .remaining_percent(),
-        75
-    );
-    drop(commands);
-    worker.join().unwrap();
-    server.join().unwrap();
-}
-
-#[test]
-/// 조회 대상의 토큰값만 전달하고 읽기 실패·재연결 후 예전 스냅샷을 제거하는지 검증합니다.
-fn context_snapshots_are_scoped_to_rows_and_cleared_on_reconnect() {
-    let harness = Harness::new();
-    let listener = listener(&harness.path);
-    let server =
-        thread::spawn(move || {
-            let mut ws = accept(&listener);
-            let request = receive(&mut ws, "thread/read");
-            for id in ["mock-selected", "mock-unselected"] {
-                ws.send(Message::Text(json!({"method":"thread/tokenUsage/updated","params":{
-                "threadId":id,"turnId":"mock-turn","tokenUsage":{
-                    "last":{"inputTokens":1234,"outputTokens":56},"modelContextWindow":256000
-                }
-            }}).to_string().into())).unwrap();
-            }
-            reply(
-                &mut ws,
-                &request,
-                json!({"thread":{"id":"mock-selected","createdAt":0,"status":{"type":"idle"}}}),
-            );
-            receive(&mut ws, "thread/read");
-            ws.close(None).unwrap();
-            read(&mut accept(&listener), false);
-        });
-    let first = harness.query(false);
-    assert_eq!(first.token_usage.len(), 1);
-    assert_eq!(
-        first.token_usage["mock-selected"]
-            .usage
-            .model_context_window,
-        Some(256000)
-    );
-    let failed = harness.query(false);
-    assert!(failed.rows[0].1.is_err());
-    assert!(failed.token_usage.is_empty());
-    let recovered = harness.query(false);
-    success(&recovered, "Ready");
-    assert!(recovered.token_usage.is_empty());
-    harness.finish();
-    server.join().unwrap();
-}
-
-#[test]
 /// 한·영 상세에 한도·최근 요청 토큰·출처·시각을 표시하고 요약 막대를 중복하지 않는지 검증합니다.
 fn received_context_displays_capacity_and_last_request_separately() {
     use crate::usage::{ThreadTokenUsage, TokenUsageBreakdown};
@@ -972,47 +560,6 @@ fn quota_wrapping_preserves_long_bucket_labels_and_reset_times() {
         assert_eq!(reconstructed, text);
         assert!(reconstructed.ends_with("7:28 PM on 18 Nov)"));
     }
-}
-
-// 이 파일의 유일한 실데몬 시험입니다. --ignored로 명시적으로 선택해야 실행됩니다.
-#[test]
-#[ignore = "Manual read-only verification against an existing local daemon"]
-/// 명시적으로 ignored 테스트를 선택했을 때만 기존 데몬과 실제 기록의 컨텍스트를 읽습니다.
-/// 기본 모의 테스트와 달리 실데이터를 출력하므로 자동 기본 실행에서는 제외합니다.
-fn real_readonly_context_snapshots() {
-    let socket = crate::client::default_socket().unwrap();
-    let mut client = Client::connect(&socket).unwrap();
-    let ids = client.loaded_ids().unwrap();
-    let (commands, receiver) = mpsc::channel();
-    let (sender, results) = mpsc::channel();
-    let worker = thread::spawn(move || worker(socket, receiver, sender));
-    commands
-        .send(Query {
-            candidates: false,
-            selected: ids.clone(),
-        })
-        .unwrap();
-    let update = results.recv_timeout(WAIT).unwrap();
-    assert!(update.error.is_none());
-    assert_eq!(update.rows.len(), ids.len());
-    let mut count = 0;
-    for id in ids {
-        if let Some(snapshot) = update.token_usage.get(&id) {
-            assert_eq!(snapshot.source, TokenUsageSource::SessionLog);
-            println!(
-                "thread={} context={:?} last_input={} last_output={} recorded={}",
-                id,
-                snapshot.usage.model_context_window,
-                snapshot.usage.last.input_tokens,
-                snapshot.usage.last.output_tokens,
-                snapshot.received
-            );
-            count += 1;
-        }
-    }
-    drop(commands);
-    worker.join().unwrap();
-    assert!(count > 0, "No readable token snapshots found");
 }
 
 #[test]
@@ -1552,7 +1099,7 @@ fn activity_rows_keep_summary_columns_and_expand_all_details() {
         for width in [60, 80, 120] {
             for expanded in [false, true] {
                 let info =
-                    crate::activity::View {
+                    activity_view::View {
                         confirmed: true,
                         summaries: vec![
                         (
@@ -1620,7 +1167,7 @@ fn activity_rows_keep_summary_columns_and_expand_all_details() {
 #[test]
 fn oversized_details_scroll_in_small_table_without_hiding_summary() {
     let scroll = std::cell::Cell::new(0usize);
-    let info = crate::activity::View {
+    let info = activity_view::View {
         confirmed: false,
         summaries: vec![],
         details: (0..40).map(|i| format!("detail-{i:02}")).collect(),
@@ -1676,7 +1223,7 @@ fn oversized_details_scroll_in_small_table_without_hiding_summary() {
 fn draw_detail_table(
     terminal: &mut Terminal<ratatui::backend::TestBackend>,
     lang: Language,
-    info: &crate::activity::View,
+    info: &activity_view::View,
     scroll: &std::cell::Cell<usize>,
 ) {
     let mut state = TableState::default().with_selected(Some(1));
@@ -1724,7 +1271,7 @@ fn draw_detail_table(
 fn detail_scrollbar_tracks_wrapped_lines_and_shows_all_after_resize() {
     for lang in [Language::Kor, Language::Eng] {
         for width in [32, 60, 80, 118] {
-            let info = crate::activity::View {
+            let info = activity_view::View {
                 confirmed: false,
                 summaries: vec![],
                 details: (0..40)
@@ -1964,7 +1511,7 @@ fn refreshed_rows_keep_enter_target_by_id_instead_of_row_number() {
 fn long_details_open_for_first_and_last_session_with_persistent_table_offset() {
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
     let scroll = std::cell::Cell::new(0);
-    let info = crate::activity::View {
+    let info = activity_view::View {
         confirmed: false,
         summaries: vec![],
         details: (0..30).map(|i| format!("detail-{i}")).collect(),
@@ -2084,7 +1631,7 @@ fn help_pages_use_viewport_size_and_home_end_stay_in_help() {
 
 #[test]
 fn detail_context_budget_keeps_neighbors_visible_across_widths_and_heights() {
-    let info = crate::activity::View {
+    let info = activity_view::View {
         confirmed: false,
         summaries: vec![("activity".into(), false)],
         details: (0..50)
@@ -2168,40 +1715,6 @@ fn detail_context_budget_keeps_neighbors_visible_across_widths_and_heights() {
             }
         }
     }
-}
-
-#[test]
-fn missing_selected_candidates_can_be_removed_without_metadata() {
-    let mut selection = Selection::default();
-    let t: Thread =
-        serde_json::from_value(json!({"id":"gone","createdAt":0,"status":{"type":"idle"}}))
-            .unwrap();
-    selection.toggle(&t);
-    selection.list_filter = Range::Today;
-    let loaded = HashSet::from(["new".to_owned()]);
-    let threads = BTreeMap::new();
-    let candidates = candidate_ids(&loaded, &threads, &selection, Utc::now());
-    assert_eq!(
-        candidates.iter().filter(|id| id.as_str() == "gone").count(),
-        1
-    );
-    let rows = crate::tree::display_rows(
-        &candidates
-            .iter()
-            .map(|id| (*id).clone())
-            .collect::<Vec<_>>(),
-        &threads,
-        &HashSet::new(),
-        true,
-    );
-    assert!(rows.iter().any(|row| row.id == "gone" && !row.reference));
-    assert!(!selection.has("new"));
-    selection.remove("gone");
-    assert!(
-        candidate_ids(&loaded, &threads, &selection, Utc::now())
-            .iter()
-            .all(|id| id.as_str() != "gone")
-    );
 }
 
 #[test]
@@ -2332,7 +1845,7 @@ fn vertical_rows_fit_narrow_terminals() {
 fn mini_rows_hide_activity_until_expanded() {
     for lang in [Language::Kor, Language::Eng] {
         for expanded in [false, true] {
-            let activity = crate::activity::View {
+            let activity = activity_view::View {
                 summaries: vec![("activity preview".into(), true)],
                 details: vec!["activity detail".into()],
                 ..Default::default()

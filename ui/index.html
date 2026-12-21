@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex Monitor</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="shell bar">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" width="30" height="30" aria-hidden="true">
+          <rect width="32" height="32" rx="9" fill="currentColor"/>
+          <path d="m7 11 5 5-5 5m9 0h8" stroke="#10241f" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        </svg>
+        Codex Monitor
+      </div>
+      <div id="connection" role="status">Connecting…</div>
+    </div>
+  </header>
+  <main class="shell">
+    <div class="heading">
+      <h1 id="heading">세션 선택</h1>
+      <div id="quota"></div>
+    </div>
+    <div id="notice" role="alert"></div>
+    <section id="panel" hidden>
+      <div class="toolbar">
+        <select id="range" aria-label="기간">
+          <option value="all"></option><option value="today"></option>
+          <option value="7d"></option><option value="1mo"></option>
+        </select>
+        <span id="count"></span>
+        <button id="refresh">
+          <svg width="16" height="16" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none" aria-hidden="true">
+            <path d="M17 8a7.1 7.1 0 1 0-.4 5M17 3v5h-5"/>
+          </svg>
+          <span></span>
+        </button>
+        <button id="switch" class="primary"></button>
+      </div>
+      <div id="columns" class="grid">
+        <span></span><span></span><span>Context</span><span></span><span></span>
+      </div>
+      <ul id="rows"></ul>
+      <div id="empty"></div>
+    </section>
+    <footer><span id="mode"></span><span id="timestamp"></span></footer>
+  </main>
+  <template id="session">
+    <li class="grid">
+      <label>
+        <input type="checkbox">
+        <span class="identity"><b></b><small></small></span>
+      </label>
+      <span class="status"></span>
+      <span class="context"><progress max="100"></progress><span></span></span>
+      <time></time>
+      <button></button>
+    </li>
+  </template>
+  <dialog id="history" aria-labelledby="title">
+    <div class="dialog-header"><h2 id="title"></h2><button id="close"></button></div>
+    <div id="messages"></div>
+    <button id="older" hidden></button>
+  </dialog>
+</body>
+</html>

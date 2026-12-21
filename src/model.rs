@@ -116,6 +116,12 @@ pub struct Thread {
     pub rollout_path: Option<std::path::PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WaitReason {
+    Approval,
+    UserInput,
+}
+
 impl Thread {
     /// 제목이 없으면 서버의 서브에이전트 식별 정보, 마지막으로 Thread ID를 표시합니다.
     /// 표시만 계산하며 원본 메타데이터와 CLI JSON은 바꾸지 않습니다.
@@ -153,17 +159,25 @@ impl Thread {
             || self.source.get("subagent").is_some()
             || matches!(self.source.as_str(), Some("subAgent" | "subagent"))
     }
+    /// 공식 상태, CLI의 대표 사유와 UI의 복수 대기 표시가 같은 판정 순서를 사용합니다.
+    pub(crate) fn waits(&self) -> impl Iterator<Item = WaitReason> {
+        let flags = match &self.status {
+            Status::Active { active_flags } => active_flags.as_slice(),
+            _ => &[],
+        };
+        [
+            ("waitingOnApproval", WaitReason::Approval),
+            ("waitingOnUserInput", WaitReason::UserInput),
+        ]
+        .into_iter()
+        .filter_map(move |(flag, reason)| flags.iter().any(|s| s == flag).then_some(reason))
+    }
+
     /// 원시 상태를 0.167.0 기준 공식 화면 이름으로 바꿉니다.
     /// 대기 플래그를 일반 active보다 먼저 검사하고, 서브에이전트의 systemError는 Inactive로 표시합니다.
     pub fn label(&self) -> &'static str {
         match &self.status {
-            Status::Active { active_flags }
-                if active_flags
-                    .iter()
-                    .any(|s| s == "waitingOnApproval" || s == "waitingOnUserInput") =>
-            {
-                "Needs input"
-            }
+            Status::Active { .. } if self.waits().next().is_some() => "Needs input",
             Status::Active { .. } => "Working",
             Status::Idle => "Ready",
             Status::SystemError if !self.is_subagent() => "Error",
@@ -174,15 +188,11 @@ impl Thread {
     /// active의 대기 플래그에서 승인/입력 사유를 고릅니다. 둘 다 있으면 승인을 우선합니다.
     /// 대기가 아니면 빈 문자열을 반환하며 공식 상태 이름은 label이 담당합니다.
     pub fn waiting_reason(&self) -> &'static str {
-        if let Status::Active { active_flags } = &self.status {
-            if active_flags.iter().any(|s| s == "waitingOnApproval") {
-                return "Approval";
-            }
-            if active_flags.iter().any(|s| s == "waitingOnUserInput") {
-                return "User input";
-            }
+        match self.waits().next() {
+            Some(WaitReason::Approval) => "Approval",
+            Some(WaitReason::UserInput) => "User input",
+            None => "",
         }
-        ""
     }
 }
 
@@ -262,6 +272,22 @@ mod tests {
             assert_eq!(thread.label(), expected);
         }
     }
+    #[test]
+    fn simultaneous_waits_are_deduplicated_with_approval_first() {
+        let thread: Thread = serde_json::from_value(json!({
+            "id":"t","createdAt":0,"status":{"type":"active","activeFlags":[
+                "waitingOnUserInput", "futureFlag", "waitingOnApproval", "waitingOnUserInput"
+            ]}
+        }))
+        .unwrap();
+        assert_eq!(
+            thread.waits().collect::<Vec<_>>(),
+            [WaitReason::Approval, WaitReason::UserInput]
+        );
+        assert_eq!(thread.waiting_reason(), "Approval");
+        assert_eq!(thread.label(), "Needs input");
+    }
+
     #[test]
     /// KST 자정·연말·월말·윤년의 필터 시작 경계와 미래 시각 제외를 검증합니다.
     fn calendar_boundaries_in_seoul() {

@@ -1,0 +1,169 @@
+//! RPC 응답을 직접 직렬화하지 않습니다. 공통 스트림에는 대화, 미리보기, 경로, 내부 오류가 없습니다.
+use crate::{
+    backend::{Monitor, RateLimitUpdate, Scope, Targets},
+    i18n::Language,
+    model::{Range, clean},
+};
+use chrono::{DateTime, Utc};
+use serde::Serialize;
+
+#[derive(Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Snapshot {
+    pub revision: u64,
+    pub selection_version: u64,
+    language: &'static str,
+    scope: Scope,
+    range: Range,
+    selected_ids: Vec<String>,
+    outside_filter: usize,
+    connection: &'static str,
+    refreshing: bool,
+    updated_at: Option<DateTime<Utc>>,
+    sessions: Vec<Session>,
+    quota: Quota,
+}
+
+#[derive(Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Session {
+    id: String,
+    title: Option<String>,
+    status: &'static str,
+    checked_at: Option<DateTime<Utc>>,
+    created_at: Option<i64>,
+    model: Option<String>,
+    effort: Option<String>,
+    context_remaining: Option<u8>,
+    selectable: bool,
+    history_available: bool,
+}
+
+#[derive(Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Quota {
+    status: &'static str,
+    checked_at: Option<DateTime<Utc>>,
+    weekly: Vec<Window>,
+}
+#[derive(Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Window {
+    label: String,
+    remaining: Option<i32>,
+    resets_at: Option<i64>,
+}
+
+fn summary(text: &str) -> String {
+    clean(&text.chars().take(256).collect::<String>())
+}
+
+impl Quota {
+    fn new(update: Option<&RateLimitUpdate>, now: DateTime<Utc>) -> Self {
+        let mut quota = Self {
+            status: "loading",
+            checked_at: update.map(|u| u.checked),
+            weekly: vec![],
+        };
+        let Some(update) = update else { return quota };
+        let Ok(limits) = &update.result else {
+            quota.status = "unavailable";
+            return quota;
+        };
+        for (label, window) in limits.weekly_windows() {
+            let stale = (now - update.checked).num_seconds() > 90
+                || window
+                    .resets_at
+                    .is_some_and(|reset| reset <= now.timestamp());
+            quota.weekly.push(Window {
+                label: summary(label),
+                remaining: (!stale).then(|| window.remaining_percent()),
+                resets_at: window.resets_at,
+            });
+        }
+        quota.status = if quota.weekly.is_empty() {
+            "missing"
+        } else {
+            "ready"
+        };
+        quota
+    }
+}
+
+impl Snapshot {
+    pub fn allows_history(&self, id: &str) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.id == id && s.history_available)
+    }
+
+    pub fn new(monitor: &Monitor, targets: Targets, now: DateTime<Utc>, lang: Language) -> Self {
+        let state = monitor.state();
+        let sessions = targets
+            .ids
+            .into_iter()
+            .map(|id| {
+                let row = state.session(&id, now);
+                let thread = row.thread;
+                Session {
+                    title: thread
+                        .and_then(|t| t.name.as_deref())
+                        .filter(|s| !s.trim().is_empty())
+                        .map(summary),
+                    status: row.status,
+                    checked_at: row.checked,
+                    created_at: thread.map(|t| t.created_at),
+                    model: thread.and_then(|t| t.model.as_deref()).map(summary),
+                    effort: thread
+                        .and_then(|t| t.reasoning_effort.as_deref())
+                        .map(summary),
+                    context_remaining: row.usage.and_then(|u| u.usage.context_remaining_percent()),
+                    selectable: monitor.selection().has(&id)
+                        || (state.loaded.contains(&id) && row.available),
+                    history_available: row.available,
+                    id,
+                }
+            })
+            .collect();
+        Self {
+            revision: 0,
+            selection_version: 0,
+            language: if lang == Language::Kor { "ko" } else { "en" },
+            scope: monitor.scope(),
+            range: monitor.selection().list_filter,
+            selected_ids: monitor.selection().monitor_ids(),
+            outside_filter: targets.outside_filter,
+            connection: if state.connection_error.is_some() {
+                "unavailable"
+            } else if state.last_update.is_none() {
+                "loading"
+            } else {
+                "ready"
+            },
+            refreshing: monitor.refreshing(),
+            updated_at: state.last_update,
+            sessions,
+            quota: Quota::new(state.quota.as_ref(), now),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn expired_quota_and_zero_remaining_are_distinct() {
+        let now = Utc::now();
+        let update = RateLimitUpdate { checked: now, result: Ok(serde_json::from_value(serde_json::json!({
+            "rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":10080},
+                          "secondary":{"usedPercent":1,"windowDurationMins":10080,"resetsAt":now.timestamp()}}
+        })).unwrap()) };
+        let quota = Quota::new(Some(&update), now);
+        assert_eq!(quota.weekly[0].remaining, Some(0));
+        assert_eq!(quota.weekly[1].remaining, None);
+        assert_eq!(
+            Quota::new(Some(&update), now + chrono::Duration::seconds(91)).weekly[0].remaining,
+            None
+        );
+    }
+}

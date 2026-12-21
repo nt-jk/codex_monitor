@@ -2,7 +2,28 @@
 
 > **2026-11-16 관측 확장 계획:** [Codex·Claude 3가지 설계 후보 및 구현 순서](docs/OBSERVATION_ARCHITECTURE_PLAN.md)를 참고하세요. 현재 실행 코드는 로컬 Codex 전용이며, 플러그인·수집기·원격 연결은 설계 단계입니다.
 
-Rust 앱 `codex-monitor` v0.5.0은 Windows에서 실행 중인 Codex 데몬에 연결해 선택한 세션을 읽기 전용으로 모니터링합니다.
+Rust 앱 `codex-monitor` v0.5.0은 실행 중인 로컬 Codex 데몬에 연결해 선택한 세션을 읽기 전용으로 모니터링합니다. 기본 화면은 TUI이고, `web`으로 실행하면 브라우저에서도 볼 수 있습니다.
+
+## 웹 모니터 실행
+
+프로젝트 루트에서 실행합니다. 이미 M2 실행 파일이 있으면 빌드를 건너뛰세요.
+
+```sh
+./build.sh
+./target/release/codex-monitor web
+```
+
+Windows에서는 `.\build.bat`으로 빌드한 뒤 `.\target\release\codex-monitor.exe web`을 실행합니다.
+
+1. 터미널에 표시된 `http://127.0.0.1:포트/#접근키` 전체를 같은 컴퓨터의 브라우저에서 엽니다. **접근 키가 포함된 주소를 공유하지 마세요.** 방문 기록과 터미널 출력에 주소가 남을 수 있습니다.
+2. 세션을 선택하고 **모니터링**을 누릅니다. 같은 주소를 연 탭은 선택·순서·기간을 공유합니다. 대화는 탭마다 따로 열립니다. 별도 프로세스는 새 주소와 빈 선택으로 시작합니다.
+3. 터미널에서 `Ctrl+C`로 웹 모니터를 종료합니다. 탭만 닫으면 조회가 계속됩니다.
+
+UI 파일을 수정할 때는 `./target/release/codex-monitor web --ui ./ui`로 실행합니다. [ui/](ui/)에서 HTML·CSS·JavaScript를 수정한 뒤 브라우저를 새로고침하세요. 외부 UI는 세션 정보와 대화를 읽을 수 있으므로 직접 관리하는 폴더만 지정하세요. `--ui` 없이 다시 실행하면 실행 파일에 내장한 UI가 열립니다. 내장본 갱신에는 Rust 재빌드가 필요합니다.
+
+웹 모드도 `--lang=eng`, `--socket`, `--debug-logs`를 지원합니다. [웹 API와 검증 기록](docs/UI_MILESTONES.md)에 지원 범위와 미검증 환경을 정리했습니다.
+
+## 빌드와 터미널 실행
 
 Windows에서는 다음 배치 명령을 사용할 수 있습니다. 기본 산출물은 `target\release\codex-monitor.exe`입니다. 기본 빌드는 `cargo build --release --locked -j <CPU 수>`이며 Windows의 NUMBER_OF_PROCESSORS 값을 사용합니다(없으면 8). 현재 PC에서는 16개 작업입니다. 다른 작업 폴더에서 호출해도 프로젝트 폴더를 기준으로 실행하며 Cargo 종료 코드를 반환합니다. Cargo도 기본적으로 CPU 수에 맞춰 병렬 빌드하므로 이 옵션만으로 속도 향상을 보장하지는 않습니다.
 
@@ -15,7 +36,7 @@ Windows에서는 다음 배치 명령을 사용할 수 있습니다. 기본 산�
 
 `full`은 Cargo target 폴더의 `logs`와 구버전 사용자 파일 보호용 기존 `data`를 프로젝트의 `.build-preserve/`에 잠시 보관하고, `cargo clean` 성공 여부와 관계없이 복원합니다. 정리에 실패하면 빌드를 진행하지 않습니다. 복원 실패 시에는 보관 위치를 출력하고 파일을 남깁니다. 외부 target 폴더나 junction/symlink 경로는 전체 정리를 거부합니다. 보존 처리는 설치된 PowerShell 7(pwsh)을 우선 사용하고, 없으면 Windows PowerShell을 사용합니다. AppData/시스템 임시 폴더 및 Windows 보호 정책/실행 정책은 변경하지 않습니다. `clean`은 기존처럼 앱 패키지만 정리합니다.
 
-Linux에서는 프로젝트 폴더에서 다음 명령을 실행합니다. 기본 산출물은 `target/release/codex-monitor`입니다. `full`은 기존 `data`와 `logs` 보존에 Python 3을 사용합니다.
+macOS와 Linux에서는 프로젝트 폴더에서 다음 명령을 실행합니다. 기본 산출물은 `target/release/codex-monitor`입니다. `full`은 기존 `data`와 `logs` 보존에 Python 3을 사용합니다.
 
 ```bash
 ./build.sh          # 증분 릴리스 빌드
@@ -104,7 +125,7 @@ logs\
 
 EXE만 옮겨도 실행할 수 있습니다. 로그를 저장할 수 없으면 오류를 표시하고 다른 경로로 저장하지 않습니다. 데몬 소켓 탐색의 `CODEX_HOME`/사용자 홈 조회는 유지하며 해당 위치에 파일을 저장하지 않습니다.
 
-개발용 진단 로그는 **기본 꺼짐**입니다. 필요한 실행에만 `--debug-logs`를 지정하세요. TUI·info·list에 공통 적용되며 서브명령 앞뒤에 둘 수 있습니다.
+개발용 진단 로그는 **기본 꺼짐**입니다. 필요한 실행에만 `--debug-logs`를 지정하세요. TUI·info·list·web에 공통 적용되며 서브명령 앞뒤에 둘 수 있습니다.
 
 ```powershell
 # 일반 실행: 파일 로그 없음

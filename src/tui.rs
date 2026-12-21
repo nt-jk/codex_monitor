@@ -1,15 +1,10 @@
-//! TUI(터미널 화면)의 렌더링, 키 입력, 메모리 선택과 세 조회 worker를 연결합니다.
-//! 세션 상태·계정 한도·대화 이력은 각각 연결과 채널을 가져 느린 조회가 다른 조회를 막지 않습니다.
-//! 여기의 OS 작업 스레드(std::thread)와 Codex 대화 Thread ID는 서로 다른 개념입니다.
-//! mpsc 채널은 UI → 조회 명령, worker → 조회 결과의 소유권을 전달해 공유 가변 상태를 줄입니다.
-
+//! 공통 모니터의 상태를 터미널에 표시하고 키 입력을 처리합니다.
 use crate::{
-    client::Client,
+    backend::{Monitor, RateLimitUpdate, Scope},
     i18n::{Language, Text},
     logging,
     model::{Range, Status, Thread, clean, seoul},
-    selection::Selection,
-    usage::{AccountRateLimits, TokenUsageObservation, TokenUsageSource, compact_tokens},
+    usage::{TokenUsageObservation, TokenUsageSource, compact_tokens},
 };
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -34,10 +29,11 @@ use std::{
     collections::{BTreeMap, HashSet},
     io::{self, IsTerminal},
     path::PathBuf,
-    sync::mpsc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
+pub(crate) mod activity_view;
+mod conversation;
 mod help;
 
 /// Preserve the focused session across metadata refreshes that insert/reorder list rows.
@@ -58,45 +54,6 @@ fn restore_session_focus(
     };
     state.select(index);
     *anchor = index.map(|i| rows[i].id.clone());
-}
-
-/// 기간 내 Loaded 후보와 목록에서 사라진 명시적 선택을 함께 반환합니다.
-/// 누락 선택은 날짜와 무관하게 수동 해제할 수 있으며 새 선택은 만들지 않습니다.
-fn candidate_ids<'a>(
-    loaded: &'a HashSet<String>,
-    threads: &BTreeMap<String, Thread>,
-    selection: &'a Selection,
-    now: DateTime<Utc>,
-) -> Vec<&'a String> {
-    let mut candidates: Vec<_> = loaded
-        .iter()
-        .filter(|id| {
-            threads
-                .get(*id)
-                .is_none_or(|t| selection.list_filter.contains(t.created_at, now))
-        })
-        .collect();
-    // Loaded에서 사라진 선택도 선택 화면에서 Space로 해제할 수 있게 유지합니다.
-    candidates.extend(
-        selection
-            .selected_threads
-            .iter()
-            .filter(|selected| !loaded.contains(&selected.thread_id))
-            .map(|selected| &selected.thread_id),
-    );
-    candidates.sort_by_key(|id| {
-        (
-            std::cmp::Reverse(threads.get(*id).map(|t| t.created_at).unwrap_or(i64::MAX)),
-            *id,
-        )
-    });
-    candidates
-}
-
-/// UI가 세션 조회 worker에 보내는 명령입니다. candidates=false이면 후보 목록을 조회하지 않습니다.
-struct Query {
-    candidates: bool,
-    selected: Vec<String>,
 }
 
 /// 관계·역할 배지는 TUI 제목에만 붙입니다. 별칭·CLI JSON·원본 메타데이터는 바꾸지 않습니다.
@@ -216,7 +173,7 @@ enum CloseAction {
 /// 메모리의 보기만 해제하며 진행 중인 조회나 Codex 작업은 중단하지 않습니다.
 fn handle_close_key(
     key: KeyEvent,
-    history: &mut Option<crate::history::View>,
+    history: &mut Option<conversation::View>,
     expanded: &mut Option<String>,
 ) -> CloseAction {
     if key.kind != KeyEventKind::Press {
@@ -239,19 +196,6 @@ fn handle_close_key(
         }
         _ => CloseAction::Unhandled,
     }
-}
-
-/// 목록 전체 오류와 개별 Thread 오류를 구분해 UI로 전달하는 한 번의 조회 결과입니다.
-struct Update {
-    loaded: Option<Vec<String>>,
-    rows: Vec<(String, std::result::Result<Thread, String>, DateTime<Utc>)>,
-    error: Option<String>,
-    token_usage: BTreeMap<String, TokenUsageObservation>,
-}
-/// 계정 한도 조회 결과와 조회 완료 시각입니다. 세션 조회 결과와 별도 채널을 사용합니다.
-struct RateLimitUpdate {
-    result: std::result::Result<AccountRateLimits, String>,
-    checked: DateTime<Utc>,
 }
 
 fn title_with_os(title: &str) -> String {
@@ -397,12 +341,6 @@ fn weekly_lines(
         })
         .collect()
 }
-#[derive(Default)]
-struct Observation {
-    // checked는 마지막 성공 시각입니다. 실패가 나도 예전 성공 시각을 현재 시각으로 바꾸지 않습니다.
-    checked: Option<DateTime<Utc>>,
-    error: Option<String>,
-}
 struct ScreenGuard;
 
 // 'a로 표시한 필드는 화면을 만드는 동안 원본 문자열/관측값을 빌립니다.
@@ -411,7 +349,7 @@ struct SessionDisplay<'a> {
     id: &'a str,
     title: &'a str,
     model_badge: Option<Line<'static>>,
-    activity: Option<&'a crate::activity::View>,
+    activity: Option<&'a activity_view::View>,
     detail_scroll: Option<&'a std::cell::Cell<usize>>,
     height_limit: usize,
     dimmed: bool,
@@ -1292,161 +1230,6 @@ impl Drop for ScreenGuard {
     }
 }
 
-/// 채널에서 Query를 받아 세션을 조회하고 Update로 결과를 돌려주는 백그라운드 작업입니다.
-/// 선택 화면은 Loaded∪선택 ID, 모니터 화면은 선택 ID만 읽습니다.
-/// 메타데이터 오류 후에는 연결을 버려 다음 요청에서 재접속하고, 세션 자체는 변경하지 않습니다.
-fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<Update>) {
-    let mut client = None;
-    while let Ok(query) = commands.recv() {
-        let started = Instant::now();
-        logging::event(
-            "refresh_start",
-            json!({"candidates":query.candidates,"selected_count":query.selected.len()}),
-        );
-        let operation = (|| -> Result<Update> {
-            if client.is_none() {
-                client = Some(Client::connect(&path)?);
-            }
-            let client = client.as_mut().unwrap();
-            let loaded = if query.candidates {
-                Some(client.loaded_ids()?)
-            } else {
-                None
-            };
-            // HashSet으로 Loaded와 선택 ID의 중복을 없애 같은 세션을 한 번만 조회합니다.
-            let ids: HashSet<String> = loaded
-                .iter()
-                .flatten()
-                .cloned()
-                .chain(query.selected)
-                .collect();
-            let mut rows = Vec::new();
-            for id in ids {
-                let result = client.read_thread(&id).map_err(|e| format!("{e:#}"));
-                rows.push((id, result, Utc::now()));
-            }
-            let mut token_usage: BTreeMap<_, _> = client
-                .token_usage()
-                .iter()
-                .filter(|(id, _)| {
-                    rows.iter()
-                        .any(|(row_id, result, _)| row_id == *id && result.is_ok())
-                })
-                .map(|(id, usage)| (id.clone(), usage.clone()))
-                .collect();
-            for (id, result, _) in &rows {
-                let Ok(thread) = result else { continue };
-                // API 알림이 있으면 우선 사용하고, 없을 때만 검증된 해당 파일을 읽습니다.
-                if token_usage.contains_key(id) {
-                    continue;
-                }
-                match crate::rollout::context(thread) {
-                    Ok(Some(usage)) => {
-                        token_usage.insert(id.clone(), usage);
-                    }
-                    Ok(None) => {}
-                    Err(error) => logging::event(
-                        "context_read_failed",
-                        json!({"thread_id":id.chars().take(128).collect::<String>(),"failure":logging::failure(&error)}),
-                    ),
-                }
-            }
-            // 부모는 제목·관계만 읽고 선택 대상/컨텍스트 조회 대상에 추가하지 않습니다.
-            let mut seen: HashSet<_> = rows.iter().map(|(id, _, _)| id.clone()).collect();
-            let mut parents: Vec<_> = rows
-                .iter()
-                .filter_map(|(_, r, _)| {
-                    r.as_ref()
-                        .ok()
-                        .and_then(Thread::parent_id)
-                        .map(str::to_owned)
-                })
-                .collect();
-            let mut reads = 0;
-            while let Some(id) = parents.pop() {
-                if !seen.insert(id.clone()) {
-                    continue;
-                }
-                if reads >= 32 {
-                    break;
-                }
-                reads += 1;
-                let result = client.read_thread(&id).map_err(|e| format!("{e:#}"));
-                if let Ok(t) = &result
-                    && let Some(parent) = t.parent_id()
-                {
-                    parents.push(parent.to_owned());
-                }
-                rows.push((id, result, Utc::now()));
-            }
-            Ok(Update {
-                loaded,
-                token_usage,
-                rows,
-                error: None,
-            })
-        })();
-        let update = match operation {
-            Ok(update) => {
-                if update.rows.iter().any(|(_, r, _)| r.is_err()) {
-                    // 기존 연결과 그 연결의 토큰 캐시를 함께 버려 다음 요청에서 새로 연결합니다.
-                    client = None;
-                }
-                update
-            }
-            Err(e) => {
-                logging::event("refresh_failed", json!({"failure":logging::failure(&e)}));
-                client = None;
-                Update {
-                    loaded: None,
-                    rows: Vec::new(),
-                    token_usage: BTreeMap::new(),
-                    error: Some(format!("{e:#}")),
-                }
-            }
-        };
-        logging::event(
-            "refresh_end",
-            json!({"elapsed_ms":started.elapsed().as_millis(),"loaded_count":update.loaded.as_ref().map(Vec::len),"read_count":update.rows.len(),"failed_count":update.rows.iter().filter(|(_,r,_)| r.is_err()).count(),"ok":update.error.is_none()}),
-        );
-        if results.send(update).is_err() {
-            break;
-        }
-    }
-}
-
-/// 계정 한도 전용 연결로 조회 요청을 처리해 느린 계정 서비스가 세션 조회를 막지 않게 합니다.
-/// 오류 후에는 다음 요청에서 재접속합니다. 60초 간격 조절은 UI 루프가 담당합니다.
-fn rate_limit_worker(
-    path: PathBuf,
-    commands: mpsc::Receiver<()>,
-    results: mpsc::Sender<RateLimitUpdate>,
-) {
-    let mut client = None;
-    while commands.recv().is_ok() {
-        let result = (|| -> Result<AccountRateLimits> {
-            if client.is_none() {
-                client = Some(Client::connect(&path)?);
-            }
-            client.as_mut().unwrap().rate_limits()
-        })();
-        logging::event(
-            "quota_refresh",
-            json!({"ok":result.is_ok(),"weekly_windows":result.as_ref().ok().map(|limits| limits.weekly_windows().len()),"failure":result.as_ref().err().map(logging::failure)}),
-        );
-        if result.is_err() {
-            client = None;
-        }
-        let update = RateLimitUpdate {
-            result: result.map_err(|error| format!("{error:#}")),
-            checked: Utc::now(),
-        };
-        if results.send(update).is_err() {
-            break;
-        }
-    }
-}
-
 /// 기본 언어(한국어)로 TUI를 실행하는 편의 함수입니다.
 pub fn run(socket: PathBuf) -> Result<()> {
     run_with_language(socket, Language::default())
@@ -1461,140 +1244,42 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
         io::stdout().is_terminal() && io::stdin().is_terminal(),
         lang.text(Text::Terminal)
     );
-    let mut selection = Selection::default();
-    // 세 worker마다 명령/결과 채널을 따로 만듭니다. 연결도 각 worker가 독립적으로 소유합니다.
-    // 채널이 닫히면 worker는 다음 수신/전송에서 종료를 감지합니다. UI는 join으로 종료를 기다리지 않습니다.
-    // 앱 프로세스가 끝나면 진행 중인 worker도 함께 끝나므로 모든 조회의 완료를 보장하지 않습니다.
-    let (commands, receiver) = mpsc::channel();
-    let (sender, results) = mpsc::channel();
-    let (quota_commands, quota_receiver) = mpsc::channel();
-    let (quota_sender, quota_results) = mpsc::channel();
-    let (history_commands, history_receiver) = mpsc::channel();
-    let (history_sender, history_results) = mpsc::channel();
-    let history_socket = socket.clone();
-    std::thread::spawn(move || {
-        crate::history::worker(history_socket, lang, history_receiver, history_sender)
-    });
-    let mut history: Option<crate::history::View> = None;
-    // 대화 화면을 닫고 다른 세션을 열어도 이 번호는 유지되어 과거 응답과 새 응답을 구분합니다.
-    let mut history_generation = 0u64;
-    let quota_socket = socket.clone();
-    let mut activity = crate::activity::Monitor::new(socket.clone());
-    // move 클로저는 캡처한 연결 경로와 채널의 소유권을 새 OS 스레드로 이동합니다.
-    std::thread::spawn(move || worker(socket, receiver, sender));
-    std::thread::spawn(move || rate_limit_worker(quota_socket, quota_receiver, quota_sender));
+    let mut backend = Monitor::new(socket.clone());
+    let mut reader = crate::history::Reader::new(socket);
+    let mut history: Option<conversation::View> = None;
     enable_raw_mode()?;
     // `_guard`는 사용하지 않는 변수처럼 보여도 범위가 끝날 때 Drop으로 화면을 복원합니다.
     let _guard = ScreenGuard;
     execute!(io::stdout(), EnterAlternateScreen)?;
     let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
-    let mut observations: BTreeMap<String, Observation> = BTreeMap::new();
-    let mut threads: BTreeMap<String, Thread> = BTreeMap::new();
-    let mut loaded = HashSet::new();
     let mut screen = Screen::Selection;
     let mut collapsed = HashSet::new();
     let mut grouped = false;
     let mut help = None;
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut focus_anchor: Option<String> = None;
-    let mut refresh = crate::polling::Schedule::default();
-    let mut connection_error = None;
     let mut notice = None;
     let mut expanded: Option<String> = None;
     let detail_scroll = std::cell::Cell::new(0usize);
     let page_step = std::cell::Cell::new(1usize);
-    let mut token_usage = BTreeMap::new();
-    let mut quota = None;
-    let mut quota_refresh = crate::polling::Schedule::default();
     loop {
         let monitor = screen != Screen::Selection;
         let vertical = screen == Screen::Vertical;
-        // try_recv는 기다리지 않습니다. 결과가 없으면 바로 다음 UI 처리로 넘어갑니다.
-        while let Ok(update) = history_results.try_recv() {
-            // as_mut는 현재 View를 수정할 수 있게 빌리고, filter는 세대가 같은 응답만 통과시킵니다.
-            // 닫힌 화면이나 이전 페이지의 늦은 결과가 지금 보고 있는 대화를 덮어쓰지 못합니다.
-            if let Some(view) = history
-                .as_mut()
-                .filter(|v| v.generation == update.generation)
-            {
-                view.busy = false;
-                // 대화의 checked는 응답을 처리한 시각이며 실패 결과를 받은 경우에도 갱신됩니다.
-                view.checked = Some(
-                    Utc::now()
-                        .with_timezone(&seoul())
-                        .format("%H:%M:%S")
-                        .to_string(),
-                );
-                match update.result {
-                    Ok(page) => {
-                        view.page = Some(page);
-                        view.error = None;
-                    }
-                    Err(error) => {
-                        view.page = None;
-                        view.error = Some(format!("{error:#}"));
-                    }
-                }
-            }
-        }
-        // 1. 필요한 조회를 예약합니다. 결과 대기는 try_recv로 처리해 키 입력을 막지 않습니다.
-        if quota_refresh.ready(Instant::now()) {
-            quota_commands.send(())?;
-            quota_refresh.start();
-        }
-        while let Ok(update) = quota_results.try_recv() {
-            quota_refresh.complete(Instant::now(), Duration::from_secs(60));
-            quota = Some(update);
-        }
-        if refresh.ready(Instant::now()) {
-            commands.send(Query {
-                candidates: !monitor,
-                selected: selection.monitor_ids(),
-            })?;
-            refresh.start();
-        }
-        // 2. 완료된 세션 조회를 메모리에 반영합니다. 선택은 이 단계에서 바꾸지 않습니다.
-        while let Ok(update) = results.try_recv() {
-            refresh.complete(Instant::now(), Duration::from_secs(5));
-            connection_error = update.error;
-            token_usage = update.token_usage;
-            if let Some(ids) = update.loaded {
-                loaded = ids.into_iter().collect();
-            }
-            for (id, result, checked) in update.rows {
-                let observation = observations.entry(id.clone()).or_default();
-                match result {
-                    Ok(thread) => {
-                        if threads.get(&id).is_none_or(|old| {
-                            old.label() != thread.label()
-                                || old.waiting_reason() != thread.waiting_reason()
-                                || std::mem::discriminant(&old.status)
-                                    != std::mem::discriminant(&thread.status)
-                        }) || observation.error.is_some()
-                        {
-                            logging::event(
-                                "thread_status",
-                                json!({"thread_id":id.chars().take(128).collect::<String>(),"previous":threads.get(&id).map(|t| t.label()),"status":thread.label(),"raw_type":match &thread.status {Status::NotLoaded => "notLoaded", Status::Idle => "idle", Status::SystemError => "systemError", Status::Active{..} => "active", Status::Unknown => "unknown"},"waiting":thread.waiting_reason(),"subagent":thread.is_subagent()}),
-                            );
-                        }
-                        observation.checked = Some(checked);
-                        observation.error = None;
-                        threads.insert(id, thread);
-                    }
-                    Err(error) => observation.error = Some(error),
-                }
-            }
-        }
         let now = Utc::now();
-        // 3. 필터는 후보의 표시 여부만 바꿉니다. 모니터 대상은 selection이 계속 보존합니다.
-        let candidates = candidate_ids(&loaded, &threads, &selection, now);
-        let tree_ids = if monitor {
-            selection.monitor_ids()
-        } else {
-            candidates.iter().map(|id| (*id).clone()).collect()
-        };
-        activity.tick(&tree_ids);
-        let tree_rows = crate::tree::display_rows(&tree_ids, &threads, &collapsed, grouped);
+        if let Some(result) = reader.take_result()
+            && let Some(view) = history.as_mut()
+        {
+            view.apply(result, lang, now);
+        }
+        let targets = backend.tick(now)?;
+        let state = backend.state();
+        let selection = backend.selection();
+        let activity = backend.activity();
+        let threads = &state.threads;
+        let quota = state.quota.as_ref();
+        let tree_ids = targets.ids;
+        let outside = targets.outside_filter;
+        let tree_rows = crate::tree::display_rows(&tree_ids, threads, &collapsed, grouped);
         let count = tree_rows.len();
         if expanded
             .as_deref()
@@ -1603,23 +1288,23 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             expanded = None;
             detail_scroll.set(0);
         }
-        restore_session_focus(&mut table_state, &mut focus_anchor, &tree_rows, &threads);
-        let outside = selection
-            .selected_threads
-            .iter()
-            .filter(|s| !candidates.iter().any(|id| **id == s.thread_id))
-            .count();
+        restore_session_focus(&mut table_state, &mut focus_anchor, &tree_rows, threads);
         let focused_row = table_state
             .selected()
             .and_then(|index| tree_rows.get(index));
         let focused_id = focused_row
             .filter(|row| !row.reference)
             .map(|row| row.id.clone());
-        // 4. 현재 메모리 상태로 화면을 그립니다. 이 클로저 안에서 데몬 조회를 하지 않습니다.
+        // 현재 메모리 상태로 화면을 그립니다. 이 클로저 안에서 데몬 조회를 하지 않습니다.
         terminal.draw(|frame| {
             if let Some(scroll) = help.as_mut() {
                 page_step.set(help::page_height(frame.area().height));
-                help::render(frame, lang, &activity.coverage(&tree_ids, lang), scroll);
+                help::render(
+                    frame,
+                    lang,
+                    &activity_view::coverage(activity.fresh_count(&tree_ids), tree_ids.len(), lang),
+                    scroll,
+                );
                 return;
             }
             if let Some(view) = &mut history {
@@ -1638,7 +1323,10 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                     view.cursors.len()
                 );
                 if let Some(checked) = &view.checked {
-                    body.push_str(&format!("Updated: {checked} KST\n"));
+                    body.push_str(&format!(
+                        "Updated: {} KST\n",
+                        checked.with_timezone(&seoul()).format("%H:%M:%S")
+                    ));
                 }
                 if view.busy {
                     body.push_str(if ko {
@@ -1650,15 +1338,15 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 if let Some(error) = &view.error {
                     body.push_str(&clean(error));
                 }
-                if let Some(page) = &view.page {
-                    if page.messages.is_empty() {
+                if let Some(messages) = &view.body {
+                    if messages.is_empty() {
                         body.push_str(if ko {
                             "표시할 메시지 없음"
                         } else {
                             "No messages"
                         });
                     }
-                    body.push_str(&page.messages.join("\n"));
+                    body.push_str(messages);
                 }
                 page_step.set(frame.area().height.saturating_sub(2).max(1) as usize);
                 render_conversation(frame, &body, title, &mut view.scroll);
@@ -1670,10 +1358,10 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 selection.list_filter,
                 selection.selected_threads.len(),
                 outside,
-                refresh.busy(),
+                backend.refreshing(),
                 frame.area().width.saturating_sub(2) as usize,
             );
-            let mut quota_lines: Vec<_> = weekly_lines(quota.as_ref(), lang, now)
+            let mut quota_lines: Vec<_> = weekly_lines(quota, lang, now)
                 .into_iter()
                 .flat_map(|line| {
                     wrapped_lines(&line, frame.area().width.saturating_sub(2) as usize, 0)
@@ -1699,7 +1387,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                             " · {}: {}{}",
                             lang.text(Text::Selected),
                             count,
-                            if refresh.busy() {
+                            if backend.refreshing() {
                                 format!(" · {}", lang.text(Text::Refreshing))
                             } else {
                                 String::new()
@@ -1732,7 +1420,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                     Style::default().fg(Color::Yellow),
                 ));
             }
-            if let Some(error) = &connection_error {
+            if let Some(error) = &state.connection_error {
                 footer.push(Line::styled(clean(error), Style::default().fg(Color::Red)));
             }
             if let Some(error) = logging::error() {
@@ -1760,7 +1448,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             let row_width = areas[1].width.saturating_sub(2) as usize;
             let vertical_quota = vertical.then(|| {
                 vertical_quota_lines(
-                    quota.as_ref(),
+                    quota,
                     lang,
                     now,
                     row_width,
@@ -1784,8 +1472,9 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 .map(|(index, row)| {
                     let separator = separator.as_ref().filter(|_| index + 1 < count);
                     let id = row.id.as_str();
-                    let thread = threads.get(id);
-                    let title = if monitor || !loaded.contains(id) {
+                    let session = state.session(id, now);
+                    let thread = session.thread;
+                    let title = if monitor || !state.loaded.contains(id) {
                         selection
                             .selected_threads
                             .iter()
@@ -1802,8 +1491,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         } else {
                             "Parent reference · not a target"
                         };
-                        let unavailable = observations.get(id).is_some_and(|o| o.error.is_some())
-                            || connection_error.is_some();
+                        let unavailable = session.error.is_some();
                         let note = if unavailable {
                             if lang == Language::Kor {
                                 " · 조회 불가"
@@ -1838,23 +1526,10 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         row_heights.push(lines.len());
                         return row_from_lines(lines);
                     }
-                    let observation = observations.get(id);
-                    let stale = observation
-                        .and_then(|o| o.checked)
-                        .is_none_or(|time| (now - time).num_seconds() > 15);
-                    let error = connection_error
-                        .as_deref()
-                        .or_else(|| observation.and_then(|o| o.error.as_deref()));
-                    // 조회 오류/15초 초과 지연을 원래 Status보다 먼저 표시해 과거 상태로 오해하지 않게 합니다.
-                    let status = if error.is_some() {
-                        "Unavailable"
-                    } else if stale {
-                        "Stale"
-                    } else {
-                        thread.map(|t| t.label()).unwrap_or("Unavailable")
-                    };
-                    let checked = observation
-                        .and_then(|o| o.checked)
+                    let status = session.status;
+                    let error = session.error;
+                    let checked = session
+                        .checked
                         .map(|d| d.with_timezone(&seoul()).format("%H:%M:%S").to_string())
                         .unwrap_or_else(|| lang.text(Text::Never).into());
                     let mut detail = error.map(clean).unwrap_or_else(|| {
@@ -1870,7 +1545,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                             "Session settings (not per-request telemetry)"
                         };
                         detail = format!("{detail} | {label}");
-                        Some(session_settings(thread, error.is_none() && !stale, lang))
+                        Some(session_settings(thread, session.available, lang))
                     } else {
                         None
                     };
@@ -1885,14 +1560,16 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         _ => Style::default().fg(Color::LightBlue),
                     }
                     .add_modifier(Modifier::BOLD);
-                    let extra = activity.view(id, thread, error.is_none() && !stale, lang);
+                    let extra = activity_view::make_view(
+                        thread,
+                        session.available,
+                        activity.snapshot(id),
+                        activity.queue(id),
+                        lang,
+                    );
                     let focused = focused_id.as_deref() == Some(id);
                     let is_expanded = expanded.as_deref() == Some(id);
-                    let usage = if error.is_none() && !stale {
-                        token_usage.get(id)
-                    } else {
-                        None
-                    };
+                    let usage = session.usage;
                     let status = match status {
                         "Unavailable" => lang.text(Text::Unavailable),
                         "Stale" => lang.text(Text::Stale),
@@ -1902,7 +1579,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         SessionDisplay {
                             id,
                             title: &title,
-                            model_badge: Some(model_badge(thread, error.is_none() && !stale)),
+                            model_badge: Some(model_badge(thread, session.available)),
                             activity: Some(&extra),
                             detail_scroll: is_expanded.then_some(&detail_scroll),
                             height_limit: detail_limit,
@@ -1931,10 +1608,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                             1..1,
                             [
                                 vertical_status(status, &checked, row_width, style),
-                                vertical_settings(
-                                    thread.filter(|_| error.is_none() && !stale),
-                                    row_width,
-                                ),
+                                vertical_settings(thread.filter(|_| session.available), row_width),
                                 vertical_context(usage, row_width),
                             ],
                         );
@@ -1983,10 +1657,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         .title(if vertical {
                             title_with_os(lang.text(Text::Vertical))
                         } else if monitor {
-                            mini_list_title(
-                                lang,
-                                &compact_weekly_summary(quota.as_ref(), lang, now, None),
-                            )
+                            mini_list_title(lang, &compact_weekly_summary(quota, lang, now, None))
                         } else {
                             lang.text(if count == 0 {
                                 Text::Empty
@@ -2037,7 +1708,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             }
             frame.render_widget(Paragraph::new(footer), areas[2]);
         })?;
-        // 5. 키 입력을 최대 100ms 기다립니다. 주기 조회와 렌더링은 다음 루프에서 계속됩니다.
+        // 키 입력을 최대 100ms 기다립니다. 주기 조회와 렌더링은 다음 루프에서 계속됩니다.
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
         {
@@ -2054,7 +1725,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                     notice = None;
                     table_state.select(Some(0));
                     focus_anchor = None;
-                    refresh.request();
+                    backend.set_scope(Scope::Candidates);
                     continue;
                 }
                 CloseAction::Unhandled => {}
@@ -2082,43 +1753,26 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                     KeyCode::Char('r' | 'ㄱ') if !view.busy => {
                         // cursor=None인 첫 페이지가 최신 20턴입니다. r은 과거 페이지 방문 기록도 초기화합니다.
                         view.cursors = vec![None];
-                        view.page = None;
                         query = true;
                     }
-                    KeyCode::Char('n' | 'ㅜ') if !view.busy => {
-                        // API의 다음 cursor는 더 오래된 페이지를 가리킵니다. 화면 스크롤과는 별도 이동입니다.
-                        if let Some(cursor) = view.page.as_ref().and_then(|p| p.next.clone()) {
-                            // 이미 방문한 cursor가 다시 오면 순환 조회를 막고 기존 페이지에서 오류를 표시합니다.
-                            if view.cursors.iter().any(|c| c.as_ref() == Some(&cursor)) {
-                                view.error = Some("Repeated history cursor".into());
-                            } else {
-                                view.cursors.push(Some(cursor));
-                                view.page = None;
-                                query = true;
-                            }
-                        }
-                    }
+                    KeyCode::Char('n' | 'ㅜ') if !view.busy => query = view.older(),
                     KeyCode::Char('p' | 'ㅔ') if !view.busy && view.cursors.len() > 1 => {
                         // 방문 cursor를 하나 제거한 뒤 이전에 보던 새 페이지를 다시 읽습니다. 본문 캐시는 아닙니다.
                         view.cursors.pop();
-                        view.page = None;
                         query = true;
                     }
                     _ => {}
                 }
                 if query {
-                    // 실제 조회가 필요한 키만 세대를 올려 worker로 보내고 View의 busy/scroll을 갱신합니다.
-                    history_generation += 1;
-                    history_commands.send(view.query(history_generation))?;
+                    view.request(&mut reader)?;
                 }
                 continue;
             }
             match key.code {
                 KeyCode::Char('c' | 'ㅊ') => {
                     if let Some(id) = focused_id {
-                        let mut view = crate::history::View::new(id);
-                        history_generation += 1;
-                        history_commands.send(view.query(history_generation))?;
+                        let mut view = conversation::View::new(id);
+                        view.request(&mut reader)?;
                         history = Some(view);
                     }
                 }
@@ -2136,9 +1790,9 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 }
                 KeyCode::Char('g' | 'ㅎ') => {
                     grouped = !grouped;
-                    let rows = crate::tree::display_rows(&tree_ids, &threads, &collapsed, grouped);
+                    let rows = crate::tree::display_rows(&tree_ids, threads, &collapsed, grouped);
                     let index = focused_row
-                        .and_then(|row| crate::tree::focus_index(&rows, &row.id, &threads))
+                        .and_then(|row| crate::tree::focus_index(&rows, &row.id, threads))
                         .or_else(|| (!rows.is_empty()).then_some(0));
                     table_state.select(index);
                     focus_anchor = index.map(|i| rows[i].id.clone());
@@ -2214,45 +1868,31 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                             expanded = None;
                             table_state.select(Some(0));
                             focus_anchor = None;
-                            refresh.request();
+                            backend.set_scope(if next == Screen::Selection {
+                                Scope::Candidates
+                            } else {
+                                Scope::Selected
+                            });
                         }
                     }
                 }
                 KeyCode::Char('f' | 'ㄹ') if !monitor => {
-                    selection.list_filter = selection.list_filter.next();
-                    logging::event(
-                        "filter_changed",
-                        json!({"filter":selection.list_filter.label()}),
-                    );
+                    backend.cycle_filter();
                     expanded = None;
                     table_state.select(Some(0));
                     focus_anchor = None;
                 }
                 KeyCode::Char('f' | 'ㄹ') => notice = Some(Text::SelectionLocked),
                 KeyCode::Char('r' | 'ㄱ') => {
-                    activity.refresh();
+                    backend.refresh();
                     logging::event("manual_refresh", json!({}));
-                    refresh.request();
-                    quota_refresh.request();
                 }
                 // 모니터에서는 대상을 고정하고, 선택 화면에서만 메모리 선택을 변경합니다.
                 KeyCode::Char(' ') => {
                     if monitor {
                         notice = Some(Text::EditSelection);
-                    } else if let Some(id) = focused_id.as_deref().filter(|id| selection.has(id)) {
-                        selection.remove(id);
+                    } else if focused_id.as_deref().is_some_and(|id| backend.toggle(id)) {
                         notice = None;
-                        logging::event(
-                            "selection_toggle",
-                            json!({"thread_id":id.chars().take(128).collect::<String>(),"selected":false}),
-                        );
-                    } else if let Some(t) = focused_id.as_ref().and_then(|id| threads.get(id)) {
-                        selection.toggle(t);
-                        notice = None;
-                        logging::event(
-                            "selection_toggle",
-                            json!({"thread_id":t.id.chars().take(128).collect::<String>(),"selected":selection.has(&t.id)}),
-                        );
                     }
                 }
                 _ => {}

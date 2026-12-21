@@ -6,6 +6,46 @@
 > **2026-11-16 저장 정책 변경(이전 저장/복원 요구보다 우선):** `data` 저장·복원 기능을 모두 제거했다. 선택 ID·순서·표시 이름·기간 필터는 현재 실행의 메모리에서만 유지한다. 매 실행 시 빈 선택·전체 기간으로 시작한다. 뷰어가 저장하는 파일은 EXE 옆 `logs/`의 진단 로그뿐이다. 기존 선택 JSON은 읽거나 수정·이관·자동 삭제하지 않는다. 아래 선택 JSON/v1→v2 이전·재실행 복원·저장 오류 관련 설계 및 시험 기준은 과거 기록이며 현재 요구사항에서 제외한다. Space 선택, 필터 전환 중 선택 유지, 새 세션 자동 선택 금지, 기존 CLI/API 경계는 유지한다. 빌드 전체 정리 도구는 기존 사용자 파일을 보호하기 위한 구버전 data 보존만 유지하며 새로운 data는 생성하지 않는다.
 
 
+## 2026-12-21 · M2 로컬 웹 서비스
+
+의존성을 처음 받을 때는 `--offline`을 생략한다. 대상별 컴파일 검사는 해당 Rust 타깃이 필요하다. 아래 자동 테스트는 모의 소켓만 사용한다.
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --offline --lib web::
+cargo test --locked --offline --test web
+cargo test --locked --offline
+cargo clippy --all-targets --locked --offline -- -D warnings
+cargo check --all-targets --locked --offline --target x86_64-pc-windows-msvc
+cargo check --all-targets --locked --offline --target x86_64-unknown-linux-gnu
+./build.sh
+```
+
+- [웹 모듈](../src/web/tests.rs)에서 파일 교체, 인코딩과 경로 이탈, 링크, 외부 파일 누락, 알 수 없는 필드, 주간 한도 만료와 0%, 64 KiB UTF-8 경계를 검증한다. [공통 모니터](../src/backend/tests.rs)에서 중복·숨김·사라진 후보, 순서와 선택 잠금을 확인한다.
+- [실행 파일 테스트](../tests/web.rs)는 전용 UDS와 루프백을 연다. Host·Origin·키 누락 및 불일치, 실행 간 키 재사용, 임의 메서드·경로, 요청 한도, 연결 실패 노출 범위를 검사한다. SSE 두 개와 스냅샷 조회가 세션 폴링을 추가하지 않는지 5초 주기를 기다려 검사한다. 한 구독자의 읽기를 늦추고 재연결해 같은 최신 상태를 비교한다. 다른 대화 요청의 응답 순서를 뒤집고 반복 커서와 본문 분리를 검사한다.
+- 브라우저 수동 검증은 `codex-monitor web --socket <절대 모의 소켓 경로>`와 여기에 `--ui ./ui`를 붙인 실행에서 같은 합성 응답을 사용한다. 각 주소를 두 탭에서 열고 상태·기간·선택·모니터 전환을 비교한다. 서로 다른 대화·이전 페이지, 제목과 메시지의 HTML 모양 문자열, 좁은 창의 가로 넘침, 변경한 CSS의 외부 모드 반영, 외부 네트워크 요청 및 저장소 사용 여부를 확인한다.
+- 실제 데몬 시험은 별도로 한다. 운영 중인 데몬에서 읽기 전용으로 SSE 두 연결의 최초·자동 갱신 결과를 비교한다. 시험용 웹 프로세스만 Ctrl+C로 닫고 포트와 `codex-monitor info` 결과를 확인한다. 링크, 원본 상태와 본문은 기록하지 않는다. [M2 결과](UI_MILESTONES.md)에 실수신과 미검증 항목을 구분해 둔다.
+
+## 2026-12-21 · M1 공통 백엔드 회귀
+
+프로젝트 루트에서 실행한다. 아래 검사는 기본 데몬에 접속하지 않는다. Windows 대상 검사는 해당 Rust 타깃이 설치된 환경에서 실행한다.
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --offline --test cli
+cargo test --locked --offline --lib backend::tests
+cargo test --locked --offline
+cargo clippy --all-targets --locked --offline -- -D warnings
+cargo build --release --locked --offline
+cargo check --all-targets --locked --offline --target x86_64-pc-windows-msvc
+cargo check --all-targets --locked --offline --target x86_64-pc-windows-gnullvm
+```
+
+- `tests/cli.rs`와 `src/backend/tests.rs`는 [공통 모의 소켓](../tests/support/mod.rs)을 사용한다. 전자는 실행 파일의 표준 출력·표준 오류·종료 코드를 확인하고 후자는 터미널 없이 실제 모니터를 구동한다.
+- 후보 3개에서 c, a 순으로 선택한다. 기간을 바꾼 뒤 새 후보와 c 조회 오류를 함께 주입한다. a는 Ready, c는 마지막 성공 시각을 유지한 Unavailable이어야 한다. 재접속 후 후보 목록을 다시 요청하지 않고 c와 a만 읽는지 확인한다. 마지막 성공 후 15초와 16초의 상태를 비교한다.
+- `history::tests`에서 대화·페이지를 바꾼 뒤 늦은 응답을 폐기하는지, `tui::conversation::tests`에서 반복 커서와 긴 UTF-8 메시지를 처리하는지 검증한다. 전체 실행에는 TUI 표시, 단축키, 활동·큐, 허용 메서드, 저장 금지와 로그 정책 검증도 포함된다.
+- [M1 결과와 별도 가상 터미널 시험](UI_MILESTONES.md)은 운영체제별 실제 데몬 시험과 구분한다.
+
 ## 상세 펼침과 포커스 배경
 
 - Enter로 상세를 펼친 상태와 접힌 상태 모두, 포커스된 세션의 기본 목록 한 줄만 회색 배경이어야 한다. Thread ID/Context/상세/줄바꿈된 상세는 기본 배경을 유지한다.
@@ -18,7 +58,7 @@
 ## 주간 한도 및 컨텍스트 회귀 기준
 
 - 세션 기록 보완: 데몬이 반환한 path 하나만 읽고 session_meta ID/파일명/저장 범위를 검증한다. 동시 writer, 미완성 마지막 줄, null/음수/형식 오류, 파일 무변경, 끝부분 1 MiB 범위를 시험한다. 양 언어의 출처/기록 시각도 확인한다.
-- 기본 테스트는 실제 Codex 데몬이나 실제 기록 파일을 읽지 않는다. 선택 실행인 `cargo test --locked tui::tests::real_readonly_context_snapshots -- --ignored --nocapture`는 기존 데몬의 Loaded 목록과 실제 TUI worker로 기록 스냅샷을 읽으며 데몬을 생성/재시작하지 않는다. 기본 실행에서는 ignored이다.
+- 기본 테스트는 실제 Codex 데몬이나 실제 기록 파일을 읽지 않는다. 선택 실행인 `cargo test --locked backend::tests::real_readonly_context_snapshots -- --ignored --nocapture`는 기존 데몬의 Loaded 목록과 공통 모니터의 세션 worker로 기록 스냅샷을 읽으며 데몬을 생성/재시작하지 않는다. 기본 실행에서는 ignored이다.
 - 주간 창이 primary/secondary 어느 쪽에 있든 기간 10080분으로 식별. 멀티 버킷, null/미제공, API 오류/잘못된 응답, 음수 사용률, 100% 초과 사용률을 구분한다.
 - 오래된 응답/초기화 시각 경과 시 이전 잔여 %를 현재 값으로 보여주지 않는다. 한국어·영어의 잔여 비율과 KST 시각을 확인한다.
 - 느린 주간 조회 중에도 별도 연결의 세션 상태 조회가 완료된다. 주간 오류 후 다음 요청에서 새 핸드셰이크와 정상 비율을 수신한다. 실제 데몬 중단은 하지 않는다.
@@ -28,7 +68,7 @@
 
 ## 연결 단절/복구 모의 테스트 (2026-11-12)
 
-`cargo test --locked tui::tests -- --nocapture`로 실행한다. `src/tui/tests.rs`는 실제 TUI의 백그라운드 worker와 `Client::connect`를 그대로 사용하되, `target/portable-tests/<임의값>/mock.sock`에 테스트 전용 UDS/WebSocket 서버를 연다. 기본 소켓 탐색은 사용하지 않으며 실제 Codex 데몬과 연결·중단·재시작하지 않는다. Windows에서는 실제 클라이언트의 상대 사용자/비관리자 토큰 검증도 통과해야 한다.
+`cargo test --locked backend::tests -- --nocapture`로 실행한다. `src/backend/tests.rs`는 공통 모니터의 백그라운드 worker와 `Client::connect`를 그대로 사용하되, `target/portable-tests/<임의값>/mock.sock`에 테스트 전용 UDS/WebSocket 서버를 연다. 기본 소켓 탐색은 사용하지 않으며 실제 Codex 데몬과 연결·중단·재시작하지 않는다. Windows에서는 실제 클라이언트의 상대 사용자/비관리자 토큰 검증도 통과해야 한다.
 
 | 모의 조건 | 검증 결과 |
 |---|---|
