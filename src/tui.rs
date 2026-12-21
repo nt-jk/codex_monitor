@@ -1130,10 +1130,11 @@ fn fit_title(title: &str, width: usize) -> String {
     fitted
 }
 
-fn mini_weekly_summary(
+fn compact_weekly_summary(
     update: Option<&RateLimitUpdate>,
     lang: Language,
     now: DateTime<Utc>,
+    vertical_width: Option<usize>,
 ) -> String {
     let Some(update) = update else {
         return weekly_lines(None, lang, now).join(" · ");
@@ -1162,21 +1163,41 @@ fn mini_weekly_summary(
                     .and_then(|t| DateTime::from_timestamp(t, 0))
                     .map(|t| t.with_timezone(&seoul()).format("%m/%d %H:%M").to_string())
                     .unwrap_or_else(|| lang.text(Text::NotProvided).into());
-                format!(
-                    "{}{} {} {}%",
-                    if multiple {
-                        format!("{} ", clean(label))
-                    } else {
-                        String::new()
-                    },
-                    date,
-                    remaining_bar(w.remaining_percent() as u8, 10),
-                    w.remaining_percent()
-                )
+                let label = if multiple {
+                    format!("{} ", clean(label))
+                } else {
+                    String::new()
+                };
+                let percent = w.remaining_percent();
+                let bar = format!("{} {percent}%", remaining_bar(percent as u8, 10));
+                if let Some(width) = vertical_width {
+                    let indent = width.saturating_sub(Span::raw(&bar).width()).min(6);
+                    format!("{label}{date}\n{}{bar}", " ".repeat(indent))
+                } else {
+                    format!("{label}{date} {bar}")
+                }
             })
             .collect::<Vec<_>>()
-            .join(" · ")
+            .join(if vertical_width.is_some() {
+                "\n"
+            } else {
+                " · "
+            })
     )
+}
+
+fn vertical_quota_lines(
+    update: Option<&RateLimitUpdate>,
+    lang: Language,
+    now: DateTime<Utc>,
+    width: usize,
+    max_lines: usize,
+) -> Vec<Line<'static>> {
+    compact_weekly_summary(update, lang, now, Some(width))
+        .lines()
+        .take(max_lines)
+        .map(|line| Line::raw(fit_title(line, width)))
+        .collect()
 }
 
 fn mini_list_title(lang: Language, quota: &str) -> String {
@@ -1737,7 +1758,20 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 areas[0],
             );
             let row_width = areas[1].width.saturating_sub(2) as usize;
-            let list_height = areas[1].height.saturating_sub(3) as usize;
+            let vertical_quota = vertical.then(|| {
+                vertical_quota_lines(
+                    quota.as_ref(),
+                    lang,
+                    now,
+                    row_width,
+                    areas[1].height.saturating_sub(3).max(1) as usize,
+                )
+            });
+            let header_height = vertical_quota
+                .as_ref()
+                .map_or(1, |lines| lines.len() as u16);
+            let list_top = 1 + header_height;
+            let list_height = areas[1].height.saturating_sub(list_top + 1) as usize;
             let separator = (vertical && count > 1 && list_height > 1 + VERTICAL_EXTRA_LINES)
                 .then(|| Line::styled("─".repeat(row_width), Style::default().fg(Color::DarkGray)));
             let detail_limit = detail_height_budget(list_height, count)
@@ -1916,53 +1950,43 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 })
                 .collect();
             backfill_table_offset(&mut table_state, &row_heights, list_height);
+            let header = if let Some(lines) = vertical_quota {
+                row_from_lines(lines)
+            } else {
+                Row::new([Cell::from(if monitor {
+                    mini_summary_header(lang, row_width)
+                } else {
+                    summary_line(
+                        Span::raw(format!("{} ", fit(lang.text(Text::Target), 4))),
+                        lang.text(Text::Status),
+                        {
+                            let title_width =
+                                row_width.saturating_sub(30 + context_column_width(row_width));
+                            let title = if title_width >= 16 {
+                                format!("{}Model   ", fit(lang.text(Text::Title), title_width - 8))
+                            } else {
+                                fit(lang.text(Text::Title), title_width)
+                            };
+                            Span::raw(format!(" {title} "))
+                        },
+                        Line::raw(fit("Context", context_column_width(row_width))),
+                        (lang.text(Text::Checked), " "),
+                        Style::default(),
+                    )
+                })])
+            };
             let table = Table::new(rows, [Constraint::Min(0)])
-                .header(
-                    Row::new([Cell::from(if vertical {
-                        Line::raw(fit_title(
-                            &mini_weekly_summary(quota.as_ref(), lang, now),
-                            row_width,
-                        ))
-                    } else if monitor {
-                        mini_summary_header(lang, row_width)
-                    } else {
-                        summary_line(
-                            Span::styled(
-                                format!("{} ", fit(lang.text(Text::Target), 4)),
-                                if monitor {
-                                    Style::default().fg(Color::Gray)
-                                } else {
-                                    Style::default()
-                                },
-                            ),
-                            lang.text(Text::Status),
-                            {
-                                let title_width =
-                                    row_width.saturating_sub(30 + context_column_width(row_width));
-                                let title = if title_width >= 16 {
-                                    format!(
-                                        "{}Model   ",
-                                        fit(lang.text(Text::Title), title_width - 8)
-                                    )
-                                } else {
-                                    fit(lang.text(Text::Title), title_width)
-                                };
-                                Span::raw(format!(" {title} "))
-                            },
-                            Line::raw(fit("Context", context_column_width(row_width))),
-                            (lang.text(Text::Checked), " "),
-                            Style::default(),
-                        )
-                    })])
-                    .style(Style::default().fg(Color::Cyan)),
-                )
+                .header(header.style(Style::default().fg(Color::Cyan)))
                 .block(
                     Block::default()
                         .borders(Borders::ALL)
                         .title(if vertical {
                             title_with_os(lang.text(Text::Vertical))
                         } else if monitor {
-                            mini_list_title(lang, &mini_weekly_summary(quota.as_ref(), lang, now))
+                            mini_list_title(
+                                lang,
+                                &compact_weekly_summary(quota.as_ref(), lang, now, None),
+                            )
                         } else {
                             lang.text(if count == 0 {
                                 Text::Empty
@@ -1990,12 +2014,12 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             } else {
                 visible
             });
-            if count > visible && areas[1].height > 3 {
+            if count > visible && list_height > 0 {
                 let rail = ratatui::layout::Rect::new(
                     areas[1].right().saturating_sub(1),
-                    areas[1].y + 2,
+                    areas[1].y + list_top,
                     1,
-                    areas[1].height.saturating_sub(3),
+                    list_height as u16,
                 );
                 let mut state = ScrollbarState::new(count.saturating_sub(visible) + 1)
                     .position(table_state.offset())

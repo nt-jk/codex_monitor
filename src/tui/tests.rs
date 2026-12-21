@@ -1140,7 +1140,7 @@ fn weekly_uses_ten_cells_and_requested_label_in_both_languages() {
     };
     for lang in [Language::Kor, Language::Eng] {
         assert_eq!(
-            mini_weekly_summary(Some(&update), lang, now),
+            compact_weekly_summary(Some(&update), lang, now, None),
             format!("{} 11/18 19:28 [█████████░] 89%", lang.text(Text::Weekly))
         );
         assert_eq!(
@@ -1153,6 +1153,47 @@ fn weekly_uses_ten_cells_and_requested_label_in_both_languages() {
     }
     assert_eq!(remaining_bar(0, 10), "[░░░░░░░░░░]");
     assert_eq!(remaining_bar(100, 10), "[██████████]");
+}
+
+#[test]
+fn vertical_quota_renders_reset_and_remaining_on_separate_rows() {
+    let now = DateTime::from_timestamp(1794990000, 0).unwrap();
+    let update = RateLimitUpdate {
+        result: Ok(serde_json::from_value(quota_fixture(0, 1794997718)).unwrap()),
+        checked: now,
+    };
+    for (lang, width) in [
+        (Language::Kor, 24),
+        (Language::Kor, 32),
+        (Language::Eng, 32),
+    ] {
+        let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(width, 5)).unwrap();
+        let quota = vertical_quota_lines(Some(&update), lang, now, (width - 2) as usize, 2);
+        assert_eq!(
+            quota[0].to_string().trim_end(),
+            format!("{} 11/18 19:28", lang.text(Text::Weekly))
+        );
+        terminal
+            .draw(|frame| {
+                frame.render_widget(
+                    Table::new([Row::new(["Session"])], [Constraint::Min(0)])
+                        .header(row_from_lines(quota))
+                        .block(Block::default().borders(Borders::ALL)),
+                    frame.area(),
+                )
+            })
+            .unwrap();
+        let cells = &terminal.backend().buffer().content;
+        let rows: Vec<_> = cells
+            .chunks_exact(width as usize)
+            .map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
+            .collect();
+        assert!(rows[1].contains("11/18 19:28"));
+        assert!(!rows[1].contains('%'));
+        let indent = if width == 24 { 5 } else { 6 };
+        assert!(rows[2].starts_with(&format!("│{}[██████████] 100%", " ".repeat(indent))));
+        assert!(rows[3].starts_with("│Session"));
+    }
 }
 
 #[test]
