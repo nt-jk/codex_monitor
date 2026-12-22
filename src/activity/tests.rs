@@ -1,5 +1,6 @@
 use super::*;
 use crate::client::tests::{mock, receive, reply};
+use crate::{i18n::Language, tui::activity_view::make_view};
 use serde_json::json;
 use tungstenite::Message;
 

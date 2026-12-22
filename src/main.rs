@@ -8,7 +8,7 @@ use codex_session_probe::{
     i18n::{Language, Text},
     logging,
     model::{Range, clean, seoul},
-    tui,
+    tui, web,
 };
 use std::path::PathBuf;
 
@@ -47,6 +47,19 @@ enum Command {
     },
     /// Select threads and monitor only the selected IDs
     Tui,
+    /// Serve the monitor on a random loopback port
+    Web {
+        /// Load a trusted external UI directory instead of the embedded UI
+        #[arg(long)]
+        ui: Option<PathBuf>,
+    },
+    /// Open the dashboard in a standalone window
+    #[cfg(feature = "desktop")]
+    App {
+        /// Load a trusted external UI directory instead of the embedded UI
+        #[arg(long)]
+        ui: Option<PathBuf>,
+    },
 }
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Scope {
@@ -63,7 +76,7 @@ fn language_hint(argv: &[std::ffi::OsString]) -> Language {
         if arg == "--" {
             break;
         }
-        if arg == "--socket" {
+        if arg == "--socket" || arg == "--ui" {
             args.next();
             continue;
         }
@@ -120,6 +133,16 @@ fn localized_command(lang: Language) -> clap::Command {
                 "Select threads and monitor their status"
             })
         })
+        .mut_subcommand("web", |c| {
+            if ko {
+                c.about("이 컴퓨터에서만 접속 가능한 웹 모니터 실행")
+                    .mut_arg("ui", |a| {
+                        a.help("신뢰하는 외부 UI 폴더 사용 (기본은 내장 UI)")
+                    })
+            } else {
+                c
+            }
+        })
         .mut_subcommand("list", |c| {
             c.about(if ko {
                 "세션 정보를 한 번 조회한 뒤 종료"
@@ -148,6 +171,16 @@ fn localized_command(lang: Language) -> clap::Command {
                 })
             })
         });
+    #[cfg(feature = "desktop")]
+    let command = command.mut_subcommand("app", |c| {
+        if ko {
+            c.about("독립 창에서 모니터 실행").mut_arg("ui", |a| {
+                a.help("신뢰하는 외부 UI 폴더 사용 (기본은 내장 UI)")
+            })
+        } else {
+            c
+        }
+    });
     localize_help(command, lang)
 }
 
@@ -214,6 +247,9 @@ fn run(args: Args) -> Result<()> {
     let socket = args.socket.map(Ok).unwrap_or_else(default_socket)?;
     match args.command.unwrap_or(Command::Tui) {
         Command::Tui => tui::run_with_language(socket, lang),
+        Command::Web { ui } => web::run(socket, lang, ui),
+        #[cfg(feature = "desktop")]
+        Command::App { ui } => web::desktop::run(socket, lang, ui),
         Command::Info => {
             let client = Client::connect(&socket)?;
             println!(
