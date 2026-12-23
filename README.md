@@ -4,6 +4,18 @@
 
 Rust 앱 `codex-monitor` v0.5.0은 실행 중인 로컬 Codex 데몬에 연결해 선택한 세션을 읽기 전용으로 모니터링합니다. 기본 화면은 TUI입니다. `app`은 독립 창을, `web`은 브라우저용 로컬 서버를 시작합니다.
 
+## Windows 11에서 실행
+
+프로젝트 루트에서 `.\build.bat`을 실행합니다. 빌드한 두 EXE는 각각 UI를 내장하므로 필요한 파일만 복사할 수 있습니다. ZIP을 받았다면 먼저 쓰기 가능한 폴더에 압축을 풀고 그 폴더에서 실행하세요.
+
+| 화면 | 실행 방법 |
+|---|---|
+| 독립 창 | `codex-monitor-app.exe` 더블클릭 또는 PowerShell에서 `.\codex-monitor.exe app` |
+| 웹 | `.\codex-monitor.exe web` 실행 후 표시된 비공개 링크 열기 |
+| 터미널 | `.\codex-monitor.exe` |
+
+독립 창은 Microsoft Edge WebView2 런타임을 사용합니다. 비공개 모드에서도 런타임이 EXE 옆에 `*.exe.WebView2` 폴더를 생성합니다. 모니터는 선택과 필터를 메모리에서만 유지합니다. 실행 오류를 확인할 때는 PowerShell에서 `.\codex-monitor.exe app`을 실행하세요. 창을 닫으면 해당 모니터만 종료됩니다.
+
 ## 맥에서 독립 창 실행
 
 프로젝트 루트에서 `./build.sh`를 실행한 뒤 Finder에서 **`target/release/Codex Monitor.app`** 을 더블클릭하세요. 브라우저와 주소 입력 없이 내장 대시보드가 열립니다. 빌드 자체는 창을 열지 않습니다.
@@ -18,7 +30,7 @@ Rust 앱 `codex-monitor` v0.5.0은 실행 중인 로컬 Codex 데몬에 연결�
 - 외부 UI에는 세션 정보를 읽을 수 있는 코드를 넣을 수 있습니다. 직접 관리하는 폴더만 지정하세요. HTML·CSS·JS를 편집한 뒤 `⌘R`로 다시 불러옵니다. `r`은 데이터만 갱신합니다.
 - 실행마다 선택과 필터가 독립적입니다. 창 닫기나 `⌘Q`로 해당 모니터를 종료합니다. 터미널에서는 `Ctrl+C`도 사용할 수 있습니다.
 - Finder에서 실행하면 기본 소켓과 한국어를 사용합니다. 별도 소켓이나 언어를 지정하려면 CLI에서 `app --socket <절대경로>`, `app --lang eng`를 사용하세요.
-- 맥용 빌드 스크립트는 `desktop` 기능을 포함하고 로컬 실행용으로 앱에 서명합니다. 일반 `cargo build --release --locked`와 Windows·Linux 기본 빌드는 CLI·TUI·웹만 포함합니다. Windows·Ubuntu 독립 창은 [M4 실기기 검증](docs/UI_MILESTONES.md) 전입니다.
+- 맥용 빌드 스크립트는 `desktop` 기능을 포함하고 로컬 실행용으로 앱에 서명합니다. 일반 `cargo build --release --locked`는 CLI·TUI·웹만 포함합니다. Ubuntu 독립 창은 검증 전입니다.
 
 ## 웹 모니터 실행
 
@@ -57,7 +69,7 @@ UI 파일을 수정할 때는 `./target/release/codex-monitor web --ui ./ui`로 
 
 ## 빌드와 터미널 실행
 
-Windows에서는 다음 배치 명령을 사용할 수 있습니다. 기본 산출물은 `target\release\codex-monitor.exe`입니다. 기본 빌드는 `cargo build --release --locked -j <CPU 수>`이며 Windows의 NUMBER_OF_PROCESSORS 값을 사용합니다(없으면 8). 현재 PC에서는 16개 작업입니다. 다른 작업 폴더에서 호출해도 프로젝트 폴더를 기준으로 실행하며 Cargo 종료 코드를 반환합니다. Cargo도 기본적으로 CPU 수에 맞춰 병렬 빌드하므로 이 옵션만으로 속도 향상을 보장하지는 않습니다.
+Windows에서는 `cargo build --release --locked --features desktop`으로 `target\release`에 두 EXE를 만듭니다. 배치 파일은 NUMBER_OF_PROCESSORS 값(없으면 8)을 병렬 작업 수로 사용하고 Cargo 종료 코드를 반환합니다.
 
 ```powershell
 .\build.bat          # 증분 릴리스 빌드

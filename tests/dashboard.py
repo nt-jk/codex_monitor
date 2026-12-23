@@ -1,4 +1,4 @@
-"""Opt-in browser tests and a synthetic dashboard on macOS / Linux. See docs/TEST_PLAN.md."""
+"""Opt-in browser tests and a synthetic dashboard. See docs/TEST_PLAN.md."""
 import contextlib
 import json
 import os
@@ -16,6 +16,49 @@ from websockets.sync.server import unix_serve
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "target/release/codex-monitor"
+GROUP = 0
+STOP = signal.SIGINT
+if os.name == "nt":
+    APP = APP.with_suffix(".exe")
+    GROUP = subprocess.CREATE_NEW_PROCESS_GROUP
+    STOP = signal.CTRL_BREAK_EVENT
+
+
+def mock_server(handler, path):
+    if os.name != "nt":
+        return unix_serve(handler, path=str(path))
+    # Windows CPython lacks a sockaddr_un encoder. Bind through Winsock,
+    # keeping the same AF_UNIX transport and peer validation as production.
+    import ctypes
+    import socket
+    import struct
+
+    encoded = str(path).encode("utf-8")
+    if len(encoded) >= 108:
+        raise ValueError("Use a shorter checkout path for AF_UNIX tests")
+    address = struct.pack("H108s", 1, encoded)
+    winsock = ctypes.WinDLL("ws2_32")
+    winsock.accept.restype = ctypes.c_size_t
+
+    class UnixListener(socket.socket):
+        def accept(self):
+            # CPython also cannot decode the peer address. Don't request it.
+            fd = winsock.accept(ctypes.c_size_t(self.fileno()), None, None)
+            if fd == ctypes.c_size_t(-1).value:
+                raise ctypes.WinError(winsock.WSAGetLastError())
+            return socket.socket(1, socket.SOCK_STREAM, fileno=fd), None
+
+    listener = UnixListener(1, socket.SOCK_STREAM)
+    try:
+        if winsock.bind(ctypes.c_size_t(listener.fileno()), address, len(address)):
+            raise ctypes.WinError(winsock.WSAGetLastError())
+        listener.listen()
+        return unix_serve(handler, sock=listener)
+    except BaseException:
+        listener.close()
+        raise
+
+
 # No captured session or account values.
 SAMPLES = {
     "atlas": ("지도 검색 응답 속도 개선", "active", None, 78, "high"),
@@ -114,7 +157,7 @@ def serve(demo, external=True):
     base.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         socket = Path(tmp) / "demo.sock"
-        with unix_serve(demo.handle, path=str(socket)) as server:
+        with mock_server(demo.handle, socket) as server:
             worker = Thread(target=server.serve_forever, daemon=True)
             worker.start()
             args = [APP, "web", "--socket", socket]
@@ -122,7 +165,7 @@ def serve(demo, external=True):
                 args.extend(["--ui", ROOT / "ui"])
             else:
                 args.append("--lang=eng")
-            with subprocess.Popen(args, cwd=tmp, stdout=subprocess.PIPE, text=True,
+            with subprocess.Popen(args, cwd=tmp, stdout=subprocess.PIPE, text=True, creationflags=GROUP,
                                   env={**os.environ, "CODEX_HOME": tmp}) as process:
                 try:
                     link = process.stdout.readline().strip()
@@ -131,7 +174,7 @@ def serve(demo, external=True):
                 finally:
                     demo.history.set()
                     if process.poll() is None:
-                        process.send_signal(signal.SIGINT)
+                        process.send_signal(STOP)
                     assert process.wait(timeout=5) == 0
                     assert not demo.unexpected
                     server.shutdown()
@@ -173,6 +216,8 @@ def exercise(browser, external):
         refresh()
         expect(get("#rows li")).to_have_count(8)
         expect(get("#quota")).to_contain_text("68%")
+        assert get("[data-id=forms] .context progress").evaluate(
+            "bar => Math.abs(bar.getBoundingClientRect().height - .4 * parseFloat(getComputedStyle(document.documentElement).fontSize)) < .1")
         expect(get("[data-id=import] .context")).to_have_text("0%")
         expect(get("[data-id=guide] .context")).to_have_text("—")
         expect(get(".reference")).to_contain_text("demo-parent")
@@ -321,7 +366,8 @@ if __name__ == "__main__":
         with serve(Demo()) as url:
             print(url, flush=True)
             with contextlib.suppress(KeyboardInterrupt):
-                signal.pause()
+                while True:
+                    time.sleep(1)
     else:
         from playwright.sync_api import sync_playwright
 

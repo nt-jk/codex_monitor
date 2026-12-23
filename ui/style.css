@@ -70,6 +70,7 @@ h1 { font-size: 1.65rem; line-height: 1.25; letter-spacing: -.045em; font-weight
 .context[data-level="low"] { --fill: var(--error); }
 .context[data-level="missing"] { color: var(--muted); }
 progress { appearance: none; height: .4rem; width: 60%; min-width: 0; border: none; border-radius: 1rem; overflow: hidden; background: var(--stroke); }
+.desktop #rows .context progress { height: .8rem; }
 progress::-webkit-progress-bar { background: var(--stroke); }
 progress::-webkit-progress-value { background: var(--fill); border-radius: inherit; }
 progress::-moz-progress-bar { background: var(--fill); }

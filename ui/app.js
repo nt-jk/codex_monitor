@@ -3,6 +3,7 @@ import { openHistory, checkHistory, dialogKey } from "./assets/dialogs.js";
 
 // 독립 창은 문서 초기화 시 키를 받는다. 웹 모드는 기존 링크를 사용한다.
 const desktop = typeof window.__codexMonitorKey === "string";
+document.documentElement.classList.toggle("desktop", desktop);
 const key = desktop ? window.__codexMonitorKey : location.hash.slice(1);
 if (desktop) delete window.__codexMonitorKey;
 const view = { editing: false, vertical: false, grouped: true, collapsed: new Set(), focus: null, detail: null };

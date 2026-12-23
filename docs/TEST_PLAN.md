@@ -6,6 +6,28 @@
 > **2026-11-16 저장 정책 변경(이전 저장/복원 요구보다 우선):** `data` 저장·복원 기능을 모두 제거했다. 선택 ID·순서·표시 이름·기간 필터는 현재 실행의 메모리에서만 유지한다. 매 실행 시 빈 선택·전체 기간으로 시작한다. 뷰어가 저장하는 파일은 EXE 옆 `logs/`의 진단 로그뿐이다. 기존 선택 JSON은 읽거나 수정·이관·자동 삭제하지 않는다. 아래 선택 JSON/v1→v2 이전·재실행 복원·저장 오류 관련 설계 및 시험 기준은 과거 기록이며 현재 요구사항에서 제외한다. Space 선택, 필터 전환 중 선택 유지, 새 세션 자동 선택 금지, 기존 CLI/API 경계는 유지한다. 빌드 전체 정리 도구는 기존 사용자 파일을 보호하기 위한 구버전 data 보존만 유지하며 새로운 data는 생성하지 않는다.
 
 
+## 2026-12-23 · Windows 11 x64
+
+PowerShell의 비승격 콘솔에서 실행한다. Chrome과 WebView2가 필요하다. 마지막 명령은 모의 세션으로 실제 창 두 개를 연다.
+
+```powershell
+.\build.bat
+cargo fmt --all -- --check
+cargo test --locked
+cargo test --locked --features desktop
+cargo clippy --all-targets --locked --features desktop -- -D warnings
+python -m pip install --target target/portable-tests/m3-tools playwright==1.60.0 websockets==15.0.1
+$env:PYTHONPATH = "target/portable-tests/m3-tools"
+python -B tests/dashboard.py
+python -B tests/desktop.py --show-windows
+```
+
+Windows Python의 AF_UNIX 주소 변환 제약 때문에 모의 서버만 Winsock bind/accept를 사용한다. 시험 경로는 UTF-8 기준 소켓 이름 포함 108바이트 미만이어야 한다. 웹·앱은 기존 Ctrl+C와 함께 Ctrl+Break로도 종료된다. 검사는 별도 그룹으로 시작한 모니터에만 Ctrl+Break를 보낸다. 데몬 요청·응답 필드, 예외 처리와 읽기 전용 조회 범위는 그대로다.
+
+Windows 11 Pro 10.0.26300, Rust 1.100.1 MSVC, main e199f89 기반 변경분에서 기본 및 desktop 각각 132개 통과, 4개 제외. 포맷·Clippy·릴리스 빌드와 Chrome 외부 한국어·내장 영어 UI 검사 통과. WebView2 두 창에서 한글·공백 UI 경로, 인증, 선택 분리, 대화, 재로드, 종료를 확인했다. ConPTY에서 TUI 기간 전환과 종료도 확인했다.
+
+실제 데몬 0.179.0은 info로 연결했다. 웹은 세션 2개, 선택 0개, 약 5초 뒤 갱신과 한도 수신을 확인했다. 독립 EXE는 연결됨·0개 선택을 표시하고 창 닫기 후 코드 0으로 종료했다. WebView2 자체 폴더 생성은 관측했지만 전체 파일 감사, 장시간 부하와 OS 입력기 조합은 미검증이다. 과거 Stored 0 vs Loaded 2는 미해결이다.
+
 ## 2026-12-21 · M3.1 독립 창
 
 기본 검사와 아래 명령은 GUI 창을 열지 않는다. `desktop`을 켠 테스트도 도움말·잘못된 UI 경로를 확인하고, 격리한 로컬 서버에 SSE 연결이 남아 있어도 종료 신호가 포트를 해제하는지 검사한다.

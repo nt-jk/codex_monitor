@@ -238,14 +238,14 @@ M2의 접근 키, Host·Origin·요청 크기 검사, 저장 금지와 읽기 �
 
 ## M4 · 세 운영체제 검증과 배포
 
-**보류** · 현재 개발 단계의 검증 범위는 macOS Apple Silicon이다. 아래 절차와 체크리스트는 배포 작업을 재개할 때 사용한다.
+2026-12-23 Windows 11 로컬 검증을 추가했다. 세 OS 배포는 보류 상태다.
 
 내장 UI를 포함한 실행 파일을 기본으로 배포한다. 외부 UI는 같은 버전의 선택 패키지로 제공하는 방안을 검토한다. 빌드 자동화 후보는 GitHub Actions이며 실제 지원 CPU와 배포 형식은 검증 결과에 따라 정한다.
 
 | 검증 환경 후보 | 플랫폼별 확인 항목 | 실환경 결과 |
 |---|---|---|
 | macOS · Apple Silicon / Intel | 각각의 실행 파일, 기본·지정 소켓, 한글 입력, 브라우저와 WKWebView | Apple Silicon에서 M3 웹과 M3.1 로컬 앱 확인. Intel과 배포본 미검증 |
-| Windows 11 · x64 | AF_UNIX 연결, 사용자 및 비승격 검증, 공백·한글 경로, 보호 기능 유지, WebView2 런타임과 파일 생성 | Windows x64 MSVC 데스크톱 컴파일 검사 통과, 실기기 미검증 |
+| Windows 11 · x64 | AF_UNIX 연결, 사용자 및 비승격 검증, 공백·한글 경로, 보호 기능 유지, WebView2 런타임과 파일 생성 | [Windows 11 실기기 검사](TEST_PLAN.md) 통과. WebView2가 EXE 옆에 런타임 폴더 생성 |
 | Ubuntu · x64 | GTK·WebKitGTK·D-Bus, X11과 Wayland, 실행 권한, 기본·지정 소켓과 한글 표시 | Linux x64 GNU CLI 컴파일 검사 통과, 독립 창 및 실기기 미검증 |
 
 ### 공통 검증 절차

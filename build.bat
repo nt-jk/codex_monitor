@@ -14,7 +14,7 @@ exit /b 2
 
 :help
 echo Usage: build.bat [full ^| clean ^| --help]
-echo   (none)  Build release in parallel using the CPU count and Cargo.lock.
+echo   (none)  Build CLI, TUI, web and desktop release binaries using Cargo.lock.
 echo   full    Run cargo clean, preserve data/logs, then build release.
 echo   clean   Clean only this app's release artifacts; keep dependencies.
 echo   --help  Show this help.
@@ -31,7 +31,7 @@ rem Use locked dependencies and return Cargo's exit code through the finish labe
 set "build_jobs=%NUMBER_OF_PROCESSORS%"
 if not defined build_jobs set "build_jobs=8"
 echo Building release with %build_jobs% parallel jobs...
-cargo build --release --locked -j "%build_jobs%"
+cargo build --release --locked --features desktop -j "%build_jobs%"
 goto finish
 
 :clean

@@ -158,7 +158,21 @@ async fn serve(
         _ = stop => Ok(()),
         result = axum::serve(listener, router) => result.context("Web server stopped"),
         result = drive(monitor, lang, publish, commands) => result,
-        result = tokio::signal::ctrl_c() => result.context("Cannot listen for Ctrl+C"),
+        result = shutdown_signal() => result.context("Cannot listen for console shutdown"),
+    }
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(not(windows))]
+    return tokio::signal::ctrl_c().await;
+    // Windows에서는 특정 콘솔 프로세스 그룹에만 Ctrl+Break를 보낼 수 있다.
+    #[cfg(windows)]
+    {
+        let mut ctrl_break = tokio::signal::windows::ctrl_break()?;
+        tokio::select! {
+            _ = ctrl_break.recv() => Ok(()),
+            result = tokio::signal::ctrl_c() => result,
+        }
     }
 }
 

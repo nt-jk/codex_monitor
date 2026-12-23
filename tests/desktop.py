@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -14,8 +13,7 @@ import time
 if __name__ == "__main__" and sys.argv[1:] != ["--show-windows"]:
     sys.exit("This test opens two native windows. Run tests/desktop.py --show-windows to opt in.")
 
-from websockets.sync.server import unix_serve
-from dashboard import APP, ROOT, Demo
+from dashboard import APP, ROOT, GROUP, STOP, Demo, mock_server
 
 
 # Run inside a test copy of app.js, without production IPC, inspector or extra test routes.
@@ -31,6 +29,9 @@ async function desktopCheck() {
     throw new Error("timeout");
   };
   await wait(() => online && state.connection === "ready");
+  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+  const bar = $('[data-id="forms"] .context progress');
+  if (Math.abs(bar.getBoundingClientRect().height - .8 * rem) > .1) throw new Error("context height");
   if (!desktop || window.__codexMonitorKey || location.hash || location.search ||
       localStorage.length || sessionStorage.length || document.cookie) throw new Error("storage");
   if ((await fetch("/api/snapshot")).status !== 403) throw new Error("authentication");
@@ -77,15 +78,15 @@ def desktop():
     with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="desktop-") as tmp:
         root = Path(tmp)
         socket = root / "test.sock"
-        ui = root / "ui"
+        ui = root / "한글 UI"
         shutil.copytree(ROOT / "ui", ui)
         with (ui / "app.js").open("a", encoding="utf8") as out:
             out.write(CHECK)
-        with unix_serve(demo.handle, path=str(socket)) as server:
+        with mock_server(demo.handle, socket) as server:
             worker = Thread(target=server.serve_forever, daemon=True)
             worker.start()
             args = [APP, "app", "--socket", socket, "--ui", ui]
-            with subprocess.Popen(args, cwd=root, env={**os.environ, "CODEX_HOME": tmp},
+            with subprocess.Popen(args, cwd=root, creationflags=GROUP, env={**os.environ, "CODEX_HOME": tmp},
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                 try:
                     wait_for(process, demo.reading.is_set, "WebView did not reach history")
@@ -96,7 +97,7 @@ def desktop():
                     yield process
                 finally:
                     if process.poll() is None:
-                        process.send_signal(signal.SIGINT)
+                        process.send_signal(STOP)
                     try:
                         stdout, stderr = process.communicate(timeout=5)
                     except subprocess.TimeoutExpired:
