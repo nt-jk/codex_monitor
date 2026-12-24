@@ -110,7 +110,12 @@ pub struct ThreadTokenUsage {
     // Option<u64>는 값 누락을 표현하고 u64는 JSON의 음수 토큰 수를 역직렬화 때 거부합니다.
     // Deliberately do not use cumulative `total` as context occupancy.
     pub last: TokenUsageBreakdown,
+    #[serde(default, deserialize_with = "read_total")]
+    pub total: Option<u64>,
     pub model_context_window: Option<u64>,
+}
+fn read_total<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    Ok(serde_json::Value::deserialize(d)?["totalTokens"].as_u64())
 }
 impl ThreadTokenUsage {
     /// Match Codex 0.167.1 TokenUsage::percent_of_context_window_remaining.
@@ -199,6 +204,7 @@ mod tests {
                 output_tokens: 83,
                 total_tokens: Some(305873),
             },
+            total: None,
             model_context_window: Some(760000),
         };
         assert_eq!(usage.context_remaining_percent(), Some(61));

@@ -54,7 +54,14 @@ impl Harness {
     }
 }
 
-/// Loaded 목록 조회를 받고 고정된 가짜 Thread ID 하나를 응답합니다.
+/// 별도 DB-only EXEC 후보 조회에 빈 페이지를 응답합니다.
+fn exec_list(ws: &mut MockSocket) {
+    let req = receive(ws, "thread/list");
+    assert_eq!(req["params"]["sourceKinds"], json!(["exec"]));
+    assert_eq!(req["params"]["useStateDbOnly"], true);
+    reply(ws, &req, json!({"data":[]}));
+}
+
 fn list(ws: &mut MockSocket) {
     let request = receive(ws, "thread/loaded/list");
     reply(
@@ -120,6 +127,7 @@ fn mock_tree_reads_parent_metadata_without_adding_loaded_or_selected_targets() {
             &parent,
             json!({"thread":{"id":"mock-parent","name":"부모 제목","createdAt":0,"status":{"type":"notLoaded"}}}),
         );
+        exec_list(&mut ws);
     });
     let update = harness.query(true);
     assert!(update.error.is_none());
@@ -154,12 +162,14 @@ fn mock_loaded_list_disconnect_then_reinitializes_and_recovers() {
         let mut ws = accept(&listener);
         list(&mut ws);
         read(&mut ws, true);
+        exec_list(&mut ws);
         receive(&mut ws, "thread/loaded/list");
         ws.close(None).unwrap();
         drop(ws);
         let mut ws = accept(&listener); // Requires a fresh initialize/initialized.
         list(&mut ws);
         read(&mut ws, false);
+        exec_list(&mut ws);
     });
     success(&harness.query(true), "Working");
     let failed = harness.query(true);
@@ -500,6 +510,7 @@ fn monitor_preserves_explicit_order_through_filter_new_candidate_partial_failure
         let mut metadata = initial_requests(&listener);
         metadata_batch(&mut metadata, &["a", "b", "c"], None);
 
+        exec_list(&mut metadata);
         // 활동·큐 연결은 세션 재접속과 구분합니다. 각 연결의 실제 요청만 응답합니다.
         let extras = [accept(&listener), accept(&listener)].map(|mut ws| {
             thread::spawn(move || {
@@ -516,6 +527,7 @@ fn monitor_preserves_explicit_order_through_filter_new_candidate_partial_failure
         let list = receive(&mut metadata, "thread/loaded/list");
         reply(&mut metadata, &list, json!({"data":["a","b","c","new"]}));
         metadata_batch(&mut metadata, &["a", "b", "c", "new"], Some("c"));
+        exec_list(&mut metadata);
         let mut recovered = accept(&listener);
         metadata_batch(&mut recovered, &["c", "a"], None);
         assert!(recovered.read().is_err(), "unexpected extra session query");
@@ -655,4 +667,88 @@ fn web_selection_is_atomic_and_missing_selections_remain_removable() {
     assert!(monitor.selection().selected_threads.is_empty());
     assert_eq!(monitor.selection().list_filter, Range::Today);
     assert!(!monitor.replace_selection(vec![], Range::All, Scope::Selected));
+}
+
+#[test]
+fn exec_candidates_are_distinct_from_loaded_and_selection_survives_source_filter() {
+    let dir = crate::storage::test_dir();
+    let mut m = Monitor::new(dir.path().join("unused.sock"));
+    let make = |id: &str, source: &str| {
+        serde_json::from_value::<Thread>(
+            json!({"id":id,"createdAt":0,"source":source,"status":{"type":"notLoaded"}}),
+        )
+        .unwrap()
+    };
+    let now = Utc::now();
+    m.state.apply(Update {
+        loaded: Some(vec!["a".into(), "b".into()]),
+        exec: Some(Ok(vec![make("b", "exec"), make("c", "exec")])),
+        rows: vec![
+            ("a".into(), Ok(make("a", "cli")), now),
+            ("b".into(), Ok(make("b", "exec")), now),
+        ],
+        error: None,
+        token_usage: BTreeMap::new(),
+    });
+    assert_eq!(m.targets(now).ids, ["a", "b", "c"]);
+    assert!(m.selection().monitor_ids().is_empty());
+    assert!(!m.state.loaded.contains("c"));
+    assert_eq!(m.state.session("c", now).status, "Inactive");
+    assert_eq!(m.observed_status("c", now), "Unknown");
+    assert!(m.toggle("c"));
+    m.set_source(Source::Cli);
+    assert_eq!(m.targets(now).ids, ["a"]);
+    assert_eq!(m.targets(now).outside_filter, 1);
+    assert!(!m.toggle("b"));
+    m.set_source(Source::Exec);
+    assert_eq!(m.targets(now).ids, ["b", "c"]);
+    assert!(m.replace_selection(vec!["c".into(), "b".into()], Range::All, Scope::Selected));
+    assert_eq!(m.targets(now).ids, ["c", "b"]);
+}
+
+#[test]
+fn exec_pages_are_deduplicated_and_listing_failure_preserves_cli() {
+    let harness = Harness::new();
+    let socket = listener(&harness.path);
+    let server = thread::spawn(move || {
+        let mut ws = accept(&socket);
+        list(&mut ws);
+        read(&mut ws, false);
+        let req = receive(&mut ws, "thread/list");
+        assert_eq!(
+            req["params"],
+            json!({"sourceKinds":["exec"],"modelProviders":[],"cursor":null,
+            "sortDirection":"desc","sortKey":"updated_at","limit":100,"useStateDbOnly":true})
+        );
+        let row =
+            |id: &str| json!({"id":id,"source":"exec","createdAt":1,"status":{"type":"notLoaded"}});
+        reply(
+            &mut ws,
+            &req,
+            json!({"data":[row("x")],"nextCursor":"next"}),
+        );
+        let next = receive(&mut ws, "thread/list");
+        assert_eq!(next["params"]["cursor"], "next");
+        reply(&mut ws, &next, json!({"data":[row("x"),row("y")]}));
+        list(&mut ws);
+        read(&mut ws, true);
+        let req = receive(&mut ws, "thread/list");
+        ws.send(Message::Text(
+            json!({"id":req["id"],"error":{"code":-32602,"message":"unsupported"}})
+                .to_string()
+                .into(),
+        ))
+        .unwrap();
+    });
+    let mut state = State::default();
+    state.apply(harness.query(true));
+    assert_eq!(state.exec.len(), 2);
+    assert_eq!(state.loaded.len(), 1);
+    assert!(!state.exec_error);
+    state.apply(harness.query(true));
+    assert!(state.exec_error);
+    assert!(state.connection_error.is_none());
+    assert_eq!(state.session("mock-selected", Utc::now()).status, "Working");
+    harness.finish();
+    server.join().unwrap();
 }

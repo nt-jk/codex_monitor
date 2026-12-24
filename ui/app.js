@@ -38,7 +38,9 @@ async function pollDetail() {
     const data = await (await request("detail?" + query, { signal: controller.signal })).json();
     if (controller.signal.aborted || data.threadId !== id) return;
     const s = rows.find(s => s.id === id);
-    const version = JSON.stringify([s.waits, data]);
+    const turn = data.activity.exec;
+    const clockTick = turn?.started && !turn.completed ? Math.floor(Date.now() / 1000) : null;
+    const version = JSON.stringify([s.waits, data, clockTick]);
     if (detailVersion !== version) {
       activity(data, s);
       detailVersion = version;
@@ -102,7 +104,7 @@ async function select(change) {
   view.pendingIds = change.threadIds;
   notice("");
   const body = JSON.stringify({
-    threadIds: state.selectedIds, range: state.range, scope: state.scope,
+    threadIds: state.selectedIds, source: state.source, range: state.range, scope: state.scope,
     selectionVersion: state.selectionVersion, ...change
   });
   render();
@@ -183,6 +185,7 @@ $("#rows").onclick = event => {
   else if (event.target.closest(".conversation")) openHistory(s, request);
   else inspect(s);
 };
+$("#source").onchange = event => select({ source: event.target.value });
 $("#range").onchange = event => select({ range: event.target.value });
 $("#switch").onclick = () => switchMode(false);
 $("#vertical").onclick = () => switchMode(true);
@@ -201,7 +204,7 @@ $("#refresh").onclick = async () => {
 };
 
 // 브라우저의 조합키는 유지한다. 독립 창에서는 화면을 다시 불러올 수 있다.
-const dubeolsik = { "ㅂ":"q", "ㄱ":"r", "ㄹ":"f", "ㅎ":"g", "ㅊ":"c", "ㅍ":"v", "ㅡ":"m", "ㅜ":"n", "ㅔ":"p" };
+const dubeolsik = { "ㄴ":"s", "ㅂ":"q", "ㄱ":"r", "ㄹ":"f", "ㅎ":"g", "ㅊ":"c", "ㅍ":"v", "ㅡ":"m", "ㅜ":"n", "ㅔ":"p" };
 document.addEventListener("keydown", event => {
   if (event.isComposing || event.altKey || event.defaultPrevented) return;
   const raw = event.key === "Process" && /^Key[A-Z]$/.test(event.code) ? event.code.slice(3).toLowerCase() : event.key;
@@ -224,6 +227,11 @@ document.addEventListener("keydown", event => {
     case "v": switchMode(true); break;
     case "m": switchMode(false); break;
     case "c": openHistory(view.detail ? rows.find(row => row.id === view.detail) : s, request); break;
+    case "s": {
+      const picker = $("#source");
+      if (!picker.disabled) select({source: picker.options[(picker.selectedIndex + 1) % picker.length].value});
+      break;
+    }
     case "f": {
       const picker = $("#range");
       if (!picker.disabled) select({range: picker.options[(picker.selectedIndex + 1) % picker.length].value});

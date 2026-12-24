@@ -55,6 +55,7 @@ struct TokenEvent {
 struct TokenInfo {
     model_context_window: Option<u64>,
     last_token_usage: LastUsage,
+    total_token_usage: Option<serde_json::Value>,
 }
 #[derive(Deserialize)]
 struct LastUsage {
@@ -162,6 +163,9 @@ fn read_context(id: &str, path: &Path, home: &Path) -> Result<Option<TokenUsageO
                     output_tokens: info.last_token_usage.output_tokens,
                     total_tokens: info.last_token_usage.total_tokens,
                 },
+                total: info
+                    .total_token_usage
+                    .and_then(|v| v["total_tokens"].as_u64()),
                 model_context_window: info.model_context_window,
             },
             received: record.timestamp,
@@ -191,7 +195,7 @@ mod tests {
             "{}\n",
             json!({"timestamp":"2026-11-12T08:56:31.919Z","type":"event_msg","payload":{
                 "type":"token_count","info":{"last_token_usage":{"input_tokens":input,"output_tokens":774,"total_tokens":input+774},
-                    "total_token_usage":{"input_tokens":9999999},"model_context_window":window}
+                    "total_token_usage":{"input_tokens":9999999,"total_tokens":10000000},"model_context_window":window}
             }})
         )
     }
@@ -213,6 +217,7 @@ mod tests {
         assert_eq!(usage.source, TokenUsageSource::SessionLog);
         assert_eq!(usage.usage.model_context_window, Some(760000));
         assert_eq!(usage.usage.last.input_tokens, 271478);
+        assert_eq!(usage.usage.total, Some(10_000_000));
         assert_eq!(usage.received.to_rfc3339(), "2026-11-12T08:56:31.919+00:00");
         assert_eq!(fs::read_to_string(&path).unwrap(), data);
         let thread: Thread = serde_json::from_value(

@@ -1,4 +1,4 @@
-//! 상세를 연 탭만 받는 응답입니다. 명령, 경로, 이벤트 본문과 큐 항목은 보내지 않습니다.
+//! 상세를 연 탭에만 제한된 EXEC 명령과 메시지를 보냅니다. 공통 스트림에서는 제외합니다.
 use super::{App, Control};
 use crate::{activity::Monitor, model::Thread};
 use axum::{
@@ -37,6 +37,17 @@ pub(super) async fn detail(
 }
 
 pub(super) fn render(monitor: &Monitor, id: &str, thread: Option<&Thread>) -> Value {
+    if thread.is_some_and(Thread::is_exec) {
+        let x = monitor.exec(id);
+        let status = if x.is_some() {
+            "ready"
+        } else if monitor.exec_failed(id) {
+            "unavailable"
+        } else {
+            "loading"
+        };
+        return json!({"threadId":id,"activity":{"status":status,"exec":x},"queue":{"status":"unsupported"}});
+    }
     let activity = match monitor.snapshot(id) {
         None => json!({"status":"loading"}),
         Some(Err(_)) => json!({"status":"unavailable"}),

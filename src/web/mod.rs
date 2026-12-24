@@ -51,6 +51,7 @@ struct App {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SelectionChange {
     thread_ids: Vec<String>,
+    source: Option<crate::backend::Source>,
     range: Range,
     scope: Scope,
     selection_version: u64,
@@ -200,10 +201,14 @@ async fn drive(
                         let _ = sender.send(Err(StatusCode::CONFLICT));
                         continue;
                     }
-                    if !monitor.replace_selection(change.thread_ids, change.range, change.scope) {
+                    let source = change.source.unwrap_or(monitor.state().source);
+                    if (monitor.scope() == Scope::Selected && source != monitor.state().source)
+                        || !monitor.replace_selection(change.thread_ids, change.range, change.scope)
+                    {
                         let _ = sender.send(Err(StatusCode::UNPROCESSABLE_ENTITY));
                         continue;
                     }
+                    monitor.set_source(source);
                     version += 1;
                     reply = Some(sender);
                 }

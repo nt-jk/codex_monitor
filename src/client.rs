@@ -180,7 +180,13 @@ impl<S: Read + Write> Client<S> {
                 params["threadId"].as_str().is_some_and(|s| !s.is_empty()),
                 "Missing thread ID"
             );
-            ensure!(params["limit"] == 100, "Activity page limit must be 100");
+            ensure!(
+                params["limit"] == 100
+                    || (method == "thread/items/list"
+                        && params["limit"] == 1
+                        && params["cursor"].is_null()),
+                "Invalid activity page size"
+            );
             ensure!(
                 params["cursor"].is_null() || params["cursor"].is_string(),
                 "Invalid activity cursor"
@@ -348,6 +354,12 @@ impl<S: Read + Write> Client<S> {
             json!({"threadId":id,"turnId":turn,"cursor":cursor,"limit":100,"sortDirection":"desc"}),
         )
     }
+    pub(crate) fn latest_item(&mut self, id: &str, turn: &str) -> Result<Value> {
+        self.request(
+            "thread/items/list",
+            json!({"threadId":id,"turnId":turn,"cursor":null,"limit":1,"sortDirection":"desc"}),
+        )
+    }
     pub(crate) fn activity_queue(&mut self, id: &str) -> Result<Value> {
         self.request(
             "thread/queue/list",
@@ -410,6 +422,35 @@ impl<S: Read + Write> Client<S> {
     pub(crate) fn conversation(&mut self, id: &str, cursor: Option<&str>) -> Result<Value> {
         self.request("thread/turns/list", json!({"threadId":id,"cursor":cursor,"limit":20,"sortDirection":"desc","itemsView":"full"}))
     }
+    /// Exec discovery uses the state index only. Never repair records by scanning logs.
+    pub(crate) fn exec_page(
+        &mut self,
+        cursor: Option<&str>,
+    ) -> Result<(Vec<Thread>, Option<String>)> {
+        let page: Page<Thread> = serde_json::from_value(self.request(
+            "thread/list",
+            json!({
+                "limit":100,"cursor":cursor,"sortKey":"updated_at","sortDirection":"desc",
+                "modelProviders":[],"sourceKinds":["exec"],"useStateDbOnly":true
+            }),
+        )?)?;
+        ensure!(
+            page.data.len() <= 100
+                && page
+                    .next_cursor
+                    .as_deref()
+                    .is_none_or(|v| !v.is_empty() && Some(v) != cursor),
+            "Invalid exec page"
+        );
+        Ok((
+            page.data
+                .into_iter()
+                .filter(|t| t.is_exec() && !t.id.is_empty())
+                .collect(),
+            page.next_cursor,
+        ))
+    }
+
     /// thread/list를 DB-only·생성일 정렬·빈 modelProviders·페이지 크기 100으로 조회합니다.
     /// data의 Thread들을 반환하며 오류 시 파일 스캔/복구 방식으로 폴백하지 않습니다.
     /// DB-only는 요청 조건이며 서버 내부 파일 무변경을 이 함수만으로 입증하지는 않습니다.
@@ -682,6 +723,7 @@ pub(crate) mod tests {
         });
         assert_eq!(client.loaded_ids().unwrap(), ["mock-a"]);
         assert_eq!(client.token_usage().len(), 2);
+        assert_eq!(client.token_usage()["mock-a"].usage.total, Some(1_000_000));
         assert_eq!(client.token_usage()["mock-a"].usage.last.input_tokens, 300);
         assert_eq!(client.token_usage()["mock-b"].usage.last.input_tokens, 200);
         assert_eq!(

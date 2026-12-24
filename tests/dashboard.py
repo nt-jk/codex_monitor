@@ -74,6 +74,7 @@ QUESTION = "어떤 항목부터 살펴볼까요?"
 
 
 class Demo:
+    show_exec = False
     empty = offline = missing_quota = answered = unverified = False
     start = int(time.time())
     long_name = False
@@ -84,6 +85,10 @@ class Demo:
         self.reading = Event()
         self.unexpected = []
         self.scans = []
+
+    def exec_thread(self):
+        return {"id":"demo-exec","name":"Batch","createdAt": self.start, "source":"exec",
+                "model":"test-model","reasoningEffort":"persistent","status":{"type":"notLoaded"}}
 
     def handle(self, ws):
         with contextlib.suppress(ConnectionClosed):
@@ -96,6 +101,9 @@ class Demo:
                 key = params.get("threadId")
                 if method == "initialize":
                     result = {"userAgent": "codex/0.167.0"}
+                elif method == "thread/list":
+                    assert params["useStateDbOnly"] and params["sourceKinds"] == ["exec"]
+                    result = {"data": [self.exec_thread()] if self.show_exec else []}
                 elif method == "thread/loaded/list":
                     if self.offline:
                         ws.close()
@@ -104,6 +112,12 @@ class Demo:
                 elif method == "account/rateLimits/read":
                     bucket = {"usedPercent": 32, "windowDurationMins": 10080, "resetsAt": self.start + 108000}
                     result = {"rateLimits": {} if self.missing_quota else {"secondary": bucket}}
+                elif method == "thread/read" and key == "demo-exec":
+                    ws.send(json.dumps({"method":"thread/tokenUsage/updated","params":{
+                        "threadId":key,"turnId":"demo","tokenUsage":{"modelContextWindow":112000,
+                        "last":{"inputTokens":21800,"outputTokens":200,"totalTokens":22000},
+                        "total":{"totalTokens":345678}}}}))
+                    result = {"thread": self.exec_thread()}
                 elif method == "thread/read":
                     if key == "demo-parent":
                         ws.send(json.dumps({"id": req["id"], "error": {"code": -1, "message": "missing"}}))
@@ -123,6 +137,12 @@ class Demo:
                               "status": {"type": status, "activeFlags": flags}, "name": name,
                               "parentThreadId": parent, "model": "gpt-5.4" if key in ("cli", "guide") else "gpt-5.5",
                               "reasoningEffort": effort}}
+                elif key == "demo-exec" and method == "thread/turns/list" and params["limit"] == 1:
+                    result = {"data":[{"id":"demo","status":"interrupted","startedAt":self.start}]}
+                elif key == "demo-exec" and method == "thread/items/list":
+                    result = {"data":[{"turnId":"demo","completedAtMs":int(time.time()*1000),
+                        "item":{"type":"commandExecution","id":"cmd","command":"echo test","exitCode":0,"aggregatedOutput":HTML}},
+                        {"turnId":"demo","item":{"type":"agentMessage","id":"note","text":"Processing"}}][:params["limit"]]}
                 elif method == "thread/queue/list":
                     result = {"data": [{"id": "one"}] if key == "forms" else []}
                 elif method == "thread/turns/list" and params["limit"] == 1:
@@ -354,6 +374,37 @@ def exercise(browser, external):
         press("Escape")
         korean("ㅡ")
         expect(get("main.monitor")).to_be_visible()
+        press("m")
+        expect(get("#source")).to_be_visible()
+        demo.show_exec = True
+        refresh()
+        expect(get("[data-id=demo-exec] svg.exec")).to_be_visible()
+        expect(get("[data-id=atlas] svg.cli")).to_be_visible()
+        press("s")
+        expect(get("#source")).to_have_value("cli")
+        expect(get("[data-id=demo-exec]")).to_have_count(0)
+        korean("ㄴ")
+        expect(get("#source")).to_have_value("exec")
+        expect(get("#rows li")).to_have_count(1)
+        expect(get("[data-id=demo-exec] .status")).to_contain_text("Working*")
+        expect(get('#stats [data-status="Working"] b')).to_have_text("1")
+        expect(get("[data-id=demo-exec] input")).not_to_be_checked()
+        get("[data-id=demo-exec] input").click()
+        expect(get("[data-id=demo-exec] input")).to_be_checked()
+        get("[data-id=demo-exec] .title").click()
+        expect(get("#activity")).to_contain_text("echo test")
+        expect(get("#activity")).to_contain_text("Processing")
+        expect(get("#activity")).to_contain_text(HTML)
+        expect(get("#activity img")).to_have_count(0)
+        expect(get("[data-id=demo-exec] .status")).to_contain_text("Working*")
+        refresh()
+        expect(get("#meta")).to_contain_text("345,678")
+        expect(get("#meta")).to_contain_text("Inactive")
+        expect(get("[data-id=demo-exec] .context")).to_contain_text("90%")
+        press("v")
+        expect(get("main.monitor.vertical")).to_be_visible()
+        expect(get("#rows input:checked")).to_have_count(3)
+        expect(get("[data-id=demo-exec] svg.exec")).to_be_visible()
         assert page.evaluate("!localStorage.length && !sessionStorage.length && !document.cookie")
         assert all(url.startswith(link.split("#")[0]) for url in requests)
         assert not errors, errors

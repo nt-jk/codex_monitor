@@ -17,7 +17,7 @@ const date = seconds => {
   const d = seconds == null ? NaN : new Date((seconds + 9 * 3600) * 1000);
   return Number.isFinite(+d) ? d.toISOString().slice(5, 16).replace("T", " ") : "—";
 };
-const symbols = { Working: "●", Ready: "✓", "Needs input": "?", Error: "×", Inactive: "○", Unavailable: "!", Stale: "~" };
+const symbols = { "Working*":"●", Recent:"◷", Completed:"✓", Failed:"×", Unknown:"?", Working: "●", Ready: "✓", "Needs input": "?", Error: "×", Inactive: "○", Unavailable: "!", Stale: "~" };
 const ranges = () => [t("전체 기간", "All dates"), t("오늘", "Today"), t("최근 7일", "Last 7 days"), t("최근 1개월", "Last month")];
 
 function status(node, value) {
@@ -38,10 +38,12 @@ function meter(node, value, name) {
 
 function summary(sessions) {
   const totals = new Map([["Working", 0], ["Ready", 0], ["Needs input", 0]]);
-  const extra = [...new Set(sessions.map(s => s.status).filter(name => !totals.has(name)))];
+  const inferred = sessions.filter(s => s.status === "Working*").length;
+  const bucket = status => status === "Working*" ? "Working" : status;
+  const extra = [...new Set(sessions.map(s => bucket(s.status)).filter(name => !totals.has(name)))];
   const other = extra.length === 1 ? extra[0] : t("기타", "Other");
   for (const {status} of sessions) {
-    const key = totals.has(status) ? status : other;
+    const key = totals.has(bucket(status)) ? bucket(status) : other;
     totals.set(key, (totals.get(key) || 0) + 1);
   }
   const total = sessions.length;
@@ -53,7 +55,9 @@ function summary(sessions) {
   for (const [name, count] of totals) {
     const item = el("div");
     item.dataset.status = name;
-    item.append(el("span", name), el("b", count));
+    const estimated = name === "Working" && inferred > 0;
+    if (estimated) item.title = t("최근 활동 추정 " + inferred + "개 포함", "Includes " + inferred + " inferred from recent activity");
+    item.append(el("span", estimated ? "Working*" : name), el("b", count));
     $("#stats").append(item);
     if (!count) continue;
     const arc = $("#summary circle").cloneNode();
@@ -106,7 +110,7 @@ export function header(state, { editing, grouped, vertical }, desktop) {
   label($("#shortcuts"), t("단축키 도움말 (?)", "Keyboard shortcuts (?)"));
   $("h1").textContent = selected ? t("세션 모니터링", "Session monitor") : t("세션 대시보드", "Session dashboard");
   $("#count").textContent = (selected ? t(count + "개 모니터링 중", count + " monitored") : t(count + "개 선택", count + " selected")) +
-    (!selected && state.outsideFilter ? t(" · 기간 밖 ", " · Outside range ") + state.outsideFilter : "");
+    (!selected && state.outsideFilter ? (state.source === "all" ? t(" · 기간 밖 ", " · Outside range ") : t(" · 필터 밖 ", " · Outside filters ")) + state.outsideFilter : "");
   $("#switch span").textContent = selected ? t("선택 변경", "Edit selection") : t("모니터링 시작", "Start monitoring");
   $("#switch use").setAttribute("href", "/assets/icons.svg#" + (selected ? "back" : "monitor"));
   $("#switch").disabled = editing || !selected && !count;
@@ -116,6 +120,13 @@ export function header(state, { editing, grouped, vertical }, desktop) {
   $("#heading").replaceChildren(t("세션 목록", "Sessions"), el("small", state.sessions.length));
   const options = ranges();
   [...$("#range").options].forEach((el, i) => { if (el.text !== options[i]) el.text = options[i]; });
+  const source = $("#source");
+  source.hidden = selected;
+  source.disabled = selected || editing;
+  source.value = state.source;
+  source.options[0].text = t("전체 유형", "All sources");
+  label(source, t("실행 유형 (s)", "Source (s)"));
+  if (!selected && state.execError) $("#count").textContent += t(" · EXEC 조회 실패", " · EXEC unavailable");
   $("#range").value = state.range;
   $("#range").disabled = selected || editing;
   $(".picker").hidden = selected;
@@ -195,6 +206,17 @@ export function list(rows, state, view) {
     title.title = name;
     title.setAttribute("aria-expanded", s.reference ? !view.collapsed.has(s.id) : view.detail === s.id);
     find("b").textContent = name;
+    if (!s.reference) {
+      const type = s.exec ? "exec" : "cli";
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      const use = document.createElementNS(icon.namespaceURI, "use");
+      use.setAttribute("href", "/assets/icons.svg#" + type);
+      icon.setAttribute("class", type);
+      icon.setAttribute("aria-label", type.toUpperCase());
+      icon.append(use);
+      find("b").prepend(icon);
+      title.title = type.toUpperCase() + " · " + name;
+    }
     find("small").textContent = s.reference ? t("참고 부모", "Reference parent") :
       t("시작 ", "Started ") + date(s.createdAt);
     if (!s.reference) {
@@ -231,9 +253,13 @@ export function detail(s) {
   $("#chat").disabled = !s.historyAvailable;
   const meta = $("#meta");
   meta.replaceChildren();
+  pair(meta, t("유형", "Source"), s.exec ? "EXEC" : "CLI");
+  if (s.exec) pair(meta, t("데몬 상태", "Daemon status"), s.officialStatus);
   pair(meta, "Model", s.model);
   pair(meta, "Effort", s.effort);
   pair(meta, t("남은 Context", "Context left"), s.contextRemaining == null ? "—" : s.contextRemaining + "%");
+  pair(meta, "Context", (s.contextUsed?.toLocaleString() ?? "—") + " / " + (s.contextSize?.toLocaleString() ?? "—"));
+  pair(meta, t("누적 토큰", "Total tokens"), s.totalTokens?.toLocaleString());
   pair(meta, t("시작", "Started"), date(s.createdAt));
   pair(meta, t("최근 확인", "Checked"), clock(s.checkedAt) + " KST");
   $("#waits").replaceChildren();
@@ -255,6 +281,26 @@ const kindLabel = kind => kinds[kind] ? t(...kinds[kind]) : kind;
 export function activity({activity: a, queue}, session) {
   const root = $("#activity");
   root.replaceChildren();
+  if (session.exec) {
+    root.append(el("h4", t("최근 작업", "Recent activity")));
+    const x = a.exec;
+    if (!x) { root.append(el("p", loadStatus(a.status))); return; }
+    const facts = el("dl");
+    root.append(facts);
+    if (x.started) {
+      const seconds = Math.max(0, (x.completed ?? Math.floor(Date.now()/1000)) - x.started);
+      const duration = [Math.floor(seconds/3600), Math.floor(seconds/60)%60, seconds%60].map(n => String(n).padStart(2, "0")).join(":");
+      pair(facts, x.completed ? t("턴 소요 시간", "Turn duration") : t("턴 시작 후", "Since turn start"), duration);
+    }
+    if (x.latest) pair(facts, t("최근 기록", "Last item"), date(x.latest));
+    if (x.recent.length) pair(facts, t("작업", "Items"), x.recent.join(" · "));
+    if (x.partial) root.append(el("small", t("최근 항목 100개 기준 · ", "Latest 100 items only · ")));
+    if (!x.outcome) root.append(el("small", t("최근 기록만으로 프로세스 실행 여부를 확정할 수 없습니다.", "Recent items alone cannot confirm process liveness.")));
+    for (const [name, text] of [[t("메시지","Message"),x.message],[t("명령","Command"),x.command],[t("결과","Result"),x.result],[t("출력","Output"),x.output]]) {
+      if (text) root.append(el("h4", name), el("p", text, "exec-text"));
+    }
+    return;
+  }
   if (a.questions?.length) {
     const waiting = session.waits.includes("userInput");
     root.append(el("h4", waiting ? t("질문 대기 중", "Waiting for answer")

@@ -275,3 +275,12 @@ main.vertical #quota { border-left: none; margin: 0; }
   #quota progress { mask: none; }
   .status { border: 1px solid CanvasText; }
 }
+
+#source { appearance: auto; padding: 0 .5rem; }
+.tools { flex-wrap: wrap; }
+.title b svg { vertical-align: -.18em; margin-right: .45em; width: 1.15em; height: 1.15em; }
+.title .cli { color: var(--accent); }
+.title .exec { color: #ce80df; }
+[data-status="Working*"], [data-status="Recent"] { --tone: var(--active); }
+[data-status="Failed"] { --tone: var(--error); }
+.exec-text { overflow-wrap: anywhere; white-space: pre-wrap; }

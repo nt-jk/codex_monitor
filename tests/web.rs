@@ -259,6 +259,13 @@ fn begin(socket: &UnixListener) -> (MockSocket, MockSocket, Value) {
     (metadata, quota, list)
 }
 
+fn exec_list(ws: &mut MockSocket) {
+    let req = receive(ws, "thread/list");
+    assert_eq!(req["params"]["sourceKinds"], json!(["exec"]));
+    assert_eq!(req["params"]["useStateDbOnly"], true);
+    reply(ws, &req, json!({"data":[]}));
+}
+
 fn batch(ws: &mut MockSocket, list: Value) {
     reply(ws, &list, json!({"data":["a","b"]}));
     let mut ids = vec![];
@@ -274,6 +281,7 @@ fn batch(ws: &mut MockSocket, list: Value) {
             "preview":"private preview","cwd":"private path","source":{"other":"private metadata"}}}),
         );
     }
+    exec_list(ws);
     ids.sort();
     assert_eq!(ids, ["a", "b"]);
 }
@@ -436,6 +444,7 @@ fn tree_references_and_private_details_preserve_read_only_boundaries() {
             &req,
             json!({"thread":{"id":"parent","createdAt":0,"status":{"type":"idle"},"preview":"private preview"}}),
         );
+        exec_list(ws);
     };
     metadata(&mut ws, list);
     let mut events = app.events();

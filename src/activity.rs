@@ -453,6 +453,7 @@ fn parse_queue(value: Value) -> Result<QueueSnapshot> {
     })
 }
 
+mod exec;
 struct Reply<T> {
     id: String,
     result: Result<T>,
@@ -476,10 +477,18 @@ impl<T> Lane<T> {
 
     // 여러 탭의 캐시는 공유하되 새 조회는 이번 요청의 대상에만 예약합니다.
     fn poll(&mut self, ids: &[String], requested: &[String]) {
+        self.poll_with(ids, requested, |_, _| {});
+    }
+    fn poll_with(&mut self, ids: &[String], requested: &[String], merge: impl Fn(&mut T, &T)) {
         self.entries.retain(|id, _| ids.contains(id));
-        while let Ok(reply) = self.recv.try_recv() {
+        while let Ok(mut reply) = self.recv.try_recv() {
             self.busy = false;
             if ids.contains(&reply.id) {
+                if let Ok(new) = &mut reply.result
+                    && let Some(Ok(old)) = self.entries.get(&reply.id).map(|e| &e.result)
+                {
+                    merge(new, old);
+                }
                 self.entries.insert(
                     reply.id,
                     Entry {
@@ -511,13 +520,17 @@ impl<T> Lane<T> {
     }
 }
 
-/// 독립 worker 두 개로 기존 상태·대화 조회와 키 입력을 막지 않습니다.
+/// 독립 worker로 기존 상태·대화 조회와 키 입력을 막지 않습니다.
 pub(crate) struct Monitor {
+    exec: Lane<exec::Exec>,
+    preview: Lane<exec::Exec>,
     activity: Lane<ActivitySnapshot>,
     queue: Lane<QueueSnapshot>,
 }
 impl Monitor {
     pub(crate) fn new(path: PathBuf) -> Self {
+        let exec = exec::lane(path.clone(), false);
+        let preview = exec::lane(path.clone(), true);
         let (atx, arx) = mpsc::channel::<String>();
         let (artx, arrx) = mpsc::channel();
         let (qtx, qrx) = mpsc::channel::<String>();
@@ -615,6 +628,8 @@ impl Monitor {
             }
         });
         Self {
+            exec,
+            preview,
             activity: Lane {
                 send: atx,
                 recv: arrx,
@@ -641,6 +656,14 @@ impl Monitor {
         self.queue.poll(ids, requested);
     }
     pub(crate) fn refresh(&mut self) {
+        for entry in self
+            .preview
+            .entries
+            .values_mut()
+            .chain(self.exec.entries.values_mut())
+        {
+            entry.next = Instant::now();
+        }
         for entry in self.activity.entries.values_mut() {
             entry.next = Instant::now();
         }
@@ -651,10 +674,12 @@ impl Monitor {
     pub(crate) fn fresh_count(&self, ids: &[String]) -> usize {
         ids.iter()
             .filter(|id| {
-                self.activity
-                    .entries
-                    .get(*id)
-                    .is_some_and(|e| e.result.as_ref().is_ok_and(ActivitySnapshot::fresh))
+                self.exec_status(id).is_some()
+                    || self
+                        .activity
+                        .entries
+                        .get(*id)
+                        .is_some_and(|e| e.result.as_ref().is_ok_and(ActivitySnapshot::fresh))
             })
             .count()
     }

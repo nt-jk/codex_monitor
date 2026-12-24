@@ -602,6 +602,19 @@ fn session_row_lines(
             width,
         ));
         if let Some(observation) = session.token_usage {
+            if let Some(total) = observation.usage.total {
+                lines.extend(detail_lines(
+                    &format!(
+                        "{} · {total}",
+                        if lang == Language::Kor {
+                            "누적 토큰"
+                        } else {
+                            "Total tokens"
+                        }
+                    ),
+                    width,
+                ));
+            }
             let capacity = observation
                 .usage
                 .model_context_window
@@ -966,7 +979,11 @@ fn vertical_context(usage: Option<&TokenUsageObservation>, width: usize) -> Line
 
 fn status_with_icon(status: &str) -> String {
     let icon = match status {
-        "Working" => "●",
+        "Working" | "Working*" => "●",
+        "Completed" => "✓",
+        "Failed" => "×",
+        "Recent" => "~",
+        "Unknown" => "?",
         "Ready" => "✓",
         "Needs input" => "?",
         "Error" => "×",
@@ -1271,7 +1288,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
         {
             view.apply(result, lang, now);
         }
-        let targets = backend.tick(now)?;
+        let targets = backend.tick_with_detail(now, expanded.as_ref())?;
         let state = backend.state();
         let selection = backend.selection();
         let activity = backend.activity();
@@ -1361,6 +1378,21 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 backend.refreshing(),
                 frame.area().width.saturating_sub(2) as usize,
             );
+            if !monitor {
+                heading_lines.push(Line::from(vec![
+                    Span::styled("❯ CLI ", Style::default().fg(Color::Cyan)),
+                    Span::styled("⚙ EXEC ", Style::default().fg(Color::Magenta)),
+                    Span::raw(format!(
+                        "· s {}{}",
+                        state.source.label(),
+                        if state.exec_error {
+                            " · EXEC unavailable"
+                        } else {
+                            ""
+                        }
+                    )),
+                ]));
+            }
             let mut quota_lines: Vec<_> = weekly_lines(quota, lang, now)
                 .into_iter()
                 .flat_map(|line| {
@@ -1526,7 +1558,10 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         row_heights.push(lines.len());
                         return row_from_lines(lines);
                     }
-                    let status = session.status;
+                    let exec = thread.is_some_and(Thread::is_exec);
+                    let icon = if exec { "⚙" } else { "❯" };
+                    let title = format!("{icon} {title}");
+                    let status = backend.observed_status(id, now);
                     let error = session.error;
                     let checked = session
                         .checked
@@ -1550,7 +1585,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         None
                     };
                     let style = match status {
-                        "Working" => Style::default().fg(Color::Green),
+                        "Working" | "Working*" | "Recent" => Style::default().fg(Color::Green),
                         "Ready" => Style::default().fg(Color::Cyan),
                         "Needs input" => Style::default().fg(Color::Yellow),
                         "Error" => Style::default().fg(Color::Red),
@@ -1560,13 +1595,89 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         _ => Style::default().fg(Color::LightBlue),
                     }
                     .add_modifier(Modifier::BOLD);
-                    let extra = activity_view::make_view(
-                        thread,
-                        session.available,
-                        activity.snapshot(id),
-                        activity.queue(id),
-                        lang,
-                    );
+                    let extra = if exec {
+                        let tr = |ko: &'static str, en: &'static str| {
+                            if lang == Language::Kor { ko } else { en }
+                        };
+                        let mut v = activity_view::View::default();
+                        v.details.push(format!("EXEC · {}", session.status));
+                        if session.available
+                            && let Some(x) = activity.exec(id)
+                        {
+                            if let Some(secs) = x.elapsed(now.timestamp()) {
+                                let label = if x.completed.is_some() {
+                                    tr("턴 소요 시간", "Turn duration")
+                                } else {
+                                    tr("턴 시작 후", "Since turn start")
+                                };
+                                v.details.push(format!(
+                                    "{label} {:02}:{:02}:{:02}",
+                                    secs / 3600,
+                                    secs / 60 % 60,
+                                    secs % 60
+                                ));
+                            }
+                            if let Some(at) = x
+                                .latest
+                                .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                            {
+                                v.details.push(format!(
+                                    "{} {} KST",
+                                    tr("최근 기록", "Last item"),
+                                    at.with_timezone(&seoul()).format("%m/%d %H:%M:%S")
+                                ));
+                            }
+                            if !x.recent.is_empty() {
+                                v.details.push(x.recent.join(" · "));
+                            }
+                            if let Some(msg) = &x.message {
+                                v.details
+                                    .push(format!("{} · {msg}", tr("메시지", "Message")));
+                            }
+                            if let Some(cmd) = &x.command {
+                                v.details.push(format!("{} · {cmd}", tr("명령", "Command")));
+                            }
+                            if let Some(result) = &x.result {
+                                v.details.push(result.clone());
+                            }
+                            if let Some(output) = &x.output {
+                                v.details
+                                    .push(format!("{} · {output}", tr("출력", "Output")));
+                            }
+                            if x.partial {
+                                v.details.push(
+                                    tr("최근 항목 100개 기준", "Latest 100 items only").into(),
+                                );
+                            }
+                            if x.outcome.is_none() {
+                                v.details.push(
+                                    tr(
+                                        "최근 기록만으로 실행 여부를 확정할 수 없습니다.",
+                                        "Recent items cannot confirm process liveness.",
+                                    )
+                                    .into(),
+                                );
+                            }
+                        } else if session.available {
+                            v.details.push(
+                                if activity.exec_failed(id) {
+                                    tr("활동 조회 실패", "Activity unavailable")
+                                } else {
+                                    tr("활동 조회 중", "Loading activity")
+                                }
+                                .into(),
+                            );
+                        }
+                        v
+                    } else {
+                        activity_view::make_view(
+                            thread,
+                            session.available,
+                            activity.snapshot(id),
+                            activity.queue(id),
+                            lang,
+                        )
+                    };
                     let focused = focused_id.as_deref() == Some(id);
                     let is_expanded = expanded.as_deref() == Some(id);
                     let usage = session.usage;
@@ -1612,6 +1723,31 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                                 vertical_context(usage, row_width),
                             ],
                         );
+                    }
+                    // Narrow mini mode has no title column. Use the status marker for source.
+                    if monitor
+                        && !vertical
+                        && row_width < 50
+                        && let Some(span) =
+                            lines.first_mut().and_then(|line| line.spans.first_mut())
+                    {
+                        span.content = fit(&format!("{icon} {status}"), span.width()).into();
+                    }
+                    if let Some(line) = lines.first_mut()
+                        && let Some(i) = line
+                            .spans
+                            .iter()
+                            .position(|s| s.content.trim_start().starts_with(icon))
+                    {
+                        let span = &mut line.spans[i];
+                        let (before, after) = span.content.split_once(icon).unwrap();
+                        let badge = Span::styled(
+                            format!("{before}{icon}"),
+                            span.style
+                                .fg(if exec { Color::Magenta } else { Color::Cyan }),
+                        );
+                        span.content = after.to_owned().into();
+                        line.spans.insert(i, badge);
                     }
                     lines.truncate(
                         list_height
@@ -1875,6 +2011,12 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                             });
                         }
                     }
+                }
+                KeyCode::Char('s' | 'ㄴ') if !monitor => {
+                    backend.set_source(state.source.next());
+                    expanded = None;
+                    table_state.select(Some(0));
+                    focus_anchor = None;
                 }
                 KeyCode::Char('f' | 'ㄹ') if !monitor => {
                     backend.cycle_filter();

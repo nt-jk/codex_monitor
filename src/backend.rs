@@ -30,6 +30,7 @@ struct Query {
 
 /// 목록 전체 오류와 개별 Thread 오류를 구분해 UI로 전달하는 한 번의 조회 결과입니다.
 struct Update {
+    exec: Option<Result<Vec<Thread>, String>>,
     loaded: Option<Vec<String>>,
     rows: Vec<(String, std::result::Result<Thread, String>, DateTime<Utc>)>,
     error: Option<String>,
@@ -66,6 +67,9 @@ pub(crate) struct State {
     pub last_update: Option<DateTime<Utc>>,
     pub threads: BTreeMap<String, Thread>,
     pub loaded: HashSet<String>,
+    exec: HashSet<String>,
+    pub exec_error: bool,
+    pub source: Source,
     pub connection_error: Option<String>,
     pub quota: Option<RateLimitUpdate>,
     observations: BTreeMap<String, Observation>,
@@ -81,7 +85,43 @@ pub(crate) struct Session<'a> {
     pub usage: Option<&'a TokenUsageObservation>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Source {
+    #[default]
+    All,
+    Cli,
+    Exec,
+}
+impl Source {
+    pub fn next(self) -> Self {
+        match self {
+            Self::All => Self::Cli,
+            Self::Cli => Self::Exec,
+            Self::Exec => Self::All,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All",
+            Self::Cli => "CLI",
+            Self::Exec => "EXEC",
+        }
+    }
+}
+
 impl State {
+    pub fn candidate(&self, id: &str) -> bool {
+        (self.loaded.contains(id) || self.exec.contains(id)) && self.matches_source(id)
+    }
+    fn matches_source(&self, id: &str) -> bool {
+        let exec = self.threads.get(id).is_some_and(Thread::is_exec);
+        match self.source {
+            Source::All => true,
+            Source::Cli => !exec,
+            Source::Exec => exec,
+        }
+    }
     /// 조회 실패 및 15초 초과 지연은 원래 Thread 상태와 별도로 처리합니다.
     pub fn session(&self, id: &str, now: DateTime<Utc>) -> Session<'_> {
         let thread = self.threads.get(id);
@@ -121,7 +161,21 @@ impl State {
         if let Some(ids) = update.loaded {
             self.loaded = ids.into_iter().collect();
         }
-        for (id, result, checked) in update.rows {
+        let mut rows = update.rows;
+        if let Some(result) = update.exec {
+            self.exec_error = result.is_err();
+            if let Ok(threads) = result {
+                let known: HashSet<_> = rows.iter().map(|r| r.0.clone()).collect();
+                self.exec = threads.iter().map(|t| t.id.clone()).collect();
+                rows.extend(
+                    threads
+                        .into_iter()
+                        .filter(|t| !known.contains(&t.id))
+                        .map(|t| (t.id.clone(), Ok(t), Utc::now())),
+                );
+            }
+        }
+        for (id, result, checked) in rows {
             let observation = self.observations.entry(id.clone()).or_default();
             match result {
                 Ok(thread) => {
@@ -148,20 +202,23 @@ impl State {
 
     fn targets(&self, scope: Scope, selection: &Selection, now: DateTime<Utc>) -> Targets {
         // Loaded에서 사라진 선택은 선택 화면에 남으므로 기간 밖 개수에서 제외합니다.
+        let candidates: HashSet<_> = self.loaded.union(&self.exec).cloned().collect();
         let outside_filter = selection
             .selected_threads
             .iter()
             .filter(|s| {
-                self.loaded.contains(&s.thread_id)
-                    && self.threads.get(&s.thread_id).is_some_and(|thread| {
-                        !selection.list_filter.contains(thread.created_at, now)
-                    })
+                !self.matches_source(&s.thread_id)
+                    || candidates.contains(&s.thread_id)
+                        && self.threads.get(&s.thread_id).is_some_and(|thread| {
+                            !selection.list_filter.contains(thread.created_at, now)
+                        })
             })
             .count();
         let ids = match scope {
             Scope::Selected => selection.monitor_ids(),
-            Scope::Candidates => candidate_ids(&self.loaded, &self.threads, selection, now)
+            Scope::Candidates => candidate_ids(&candidates, &self.threads, selection, now)
                 .into_iter()
+                .filter(|id| self.matches_source(id))
                 .cloned()
                 .collect(),
         };
@@ -278,6 +335,27 @@ impl Monitor {
         self.state.targets(self.scope, &self.selection, now)
     }
 
+    pub fn observed_status(&self, id: &str, now: DateTime<Utc>) -> &'static str {
+        let row = self.state.session(id, now);
+        if row.available
+            && row.status == "Inactive"
+            && row
+                .thread
+                .is_some_and(|t| t.is_exec() && matches!(t.status, Status::NotLoaded))
+        {
+            if let Some(x) = self.activity.exec_status(id) {
+                return x.label(now.timestamp());
+            }
+            if (self.selection.has(id) && self.activity.exec_failed(id))
+                || self.activity.preview_failed(id)
+            {
+                return "Unavailable";
+            }
+            return "Unknown";
+        }
+        row.status
+    }
+
     pub fn activity(&self) -> &activity::Monitor {
         &self.activity
     }
@@ -291,8 +369,45 @@ impl Monitor {
     ) -> bool {
         let requested =
             id.filter(|id| targets.ids.contains(id) && self.state.session(id, now).available);
-        self.activity.poll_detail(&targets.ids, requested);
+        let cli = self.poll_exec(targets, requested, now);
+        self.activity
+            .poll_detail(&cli, requested.filter(|id| cli.contains(id)));
         requested.is_some()
+    }
+    fn poll_exec(
+        &mut self,
+        targets: &Targets,
+        detail: Option<&String>,
+        now: DateTime<Utc>,
+    ) -> Vec<String> {
+        let (exec, cli): (Vec<_>, Vec<_>) = targets
+            .ids
+            .iter()
+            .cloned()
+            .partition(|id| self.state.threads.get(id).is_some_and(Thread::is_exec));
+        let requested: Vec<_> = exec
+            .iter()
+            .filter(|id| {
+                (self.selection.has(id) || detail == Some(*id))
+                    && self.state.session(id, now).available
+            })
+            .cloned()
+            .collect();
+        let mut candidates = Vec::new();
+        if self.scope == Scope::Candidates {
+            for id in &exec {
+                if requested.contains(id) || !self.state.session(id, now).available {
+                    continue;
+                }
+                let updated = self.state.threads[id].updated_at;
+                if self.activity.needs_preview(id, updated, now) {
+                    candidates.push(id.clone());
+                }
+            }
+            candidates.sort_by_key(|id| std::cmp::Reverse(self.state.threads[id].updated_at));
+        }
+        self.activity.poll_exec(&exec, &requested, &candidates);
+        cli
     }
     pub fn selection(&self) -> &Selection {
         &self.selection
@@ -328,7 +443,7 @@ impl Monitor {
                 continue;
             }
             let session = self.state.session(id, now);
-            if !self.state.loaded.contains(id)
+            if !self.state.candidate(id)
                 || !session.available
                 || !session.thread.is_some_and(|thread| {
                     self.selection.list_filter.contains(thread.created_at, now)
@@ -351,6 +466,10 @@ impl Monitor {
         true
     }
 
+    pub fn set_source(&mut self, source: Source) {
+        self.state.source = source;
+    }
+
     pub fn cycle_filter(&mut self) {
         if self.scope == Scope::Candidates {
             self.selection.list_filter = self.selection.list_filter.next();
@@ -368,7 +487,8 @@ impl Monitor {
         }
         if self.selection.has(id) {
             self.selection.remove(id);
-        } else if self.state.loaded.contains(id)
+        } else if self.state.candidate(id)
+            && self.state.session(id, Utc::now()).available
             && let Some(thread) = self.state.threads.get(id)
         {
             self.selection.toggle(thread);
@@ -399,13 +519,22 @@ impl Monitor {
     }
 
     /// 결과를 기다리지 않고 완료된 것만 반영합니다. 구독자별로 worker를 만들지 않습니다.
+    #[cfg(test)]
     pub fn tick(&mut self, now: DateTime<Utc>) -> Result<Targets> {
+        self.tick_with_detail(now, None)
+    }
+    pub fn tick_with_detail(
+        &mut self,
+        now: DateTime<Utc>,
+        detail: Option<&String>,
+    ) -> Result<Targets> {
         let targets = self.tick_summary(now)?;
-        self.activity.tick(&targets.ids);
+        let cli = self.poll_exec(&targets, detail, now);
+        self.activity.tick(&cli);
         Ok(targets)
     }
 
-    /// 목록과 한도만 표시하는 화면에서는 활동·큐 연결을 시작하지 않습니다.
+    /// 세션 및 계정 한도를 갱신합니다. 추가 활동 조회는 화면별로 별도 예약합니다.
     pub fn tick_summary(&mut self, now: DateTime<Utc>) -> Result<Targets> {
         let clock = Instant::now();
         if let Some(quota) = self.quota.poll(clock, || ()).context("Quota refresh")? {
@@ -426,10 +555,14 @@ impl Monitor {
 }
 
 /// 채널에서 Query를 받아 세션을 조회하고 Update로 결과를 돌려주는 백그라운드 작업입니다.
-/// 선택 화면은 Loaded∪선택 ID, 모니터 화면은 선택 ID만 읽습니다.
+/// 선택 화면은 Loaded∪선택 ID에 EXEC 목록을 추가하고 모니터 화면은 선택 ID만 읽습니다.
 /// 메타데이터 오류 후에는 연결을 버려 다음 요청에서 재접속하고, 세션 자체는 변경하지 않습니다.
 fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<Update>) {
     let mut client = None;
+    let mut exec_index = BTreeMap::<String, Thread>::new();
+    let mut cursor = None::<String>;
+    let mut scanning = HashSet::new();
+    let mut cursors = HashSet::new();
     while let Ok(query) = commands.recv() {
         let started = Instant::now();
         logging::event(
@@ -512,7 +645,48 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
                 }
                 rows.push((id, result, Utc::now()));
             }
+            // Refresh the head every cycle and advance at most one older page.
+            let exec = query.candidates.then(|| {
+                (|| -> Result<Vec<Thread>> {
+                    let (head, next) = client.exec_page(None)?;
+                    if cursor.is_none() || next.is_none() {
+                        scanning.clear();
+                        cursors.clear();
+                        cursor = next;
+                    }
+                    let mut threads = Vec::new();
+                    if let Some(c) = cursor.take() {
+                        anyhow::ensure!(
+                            cursors.len() < 1000 && cursors.insert(c.clone()),
+                            "Invalid exec cursor"
+                        );
+                        let (older, more) = client.exec_page(Some(&c))?;
+                        threads = older;
+                        cursor = more;
+                    }
+                    // Only the newest few unselected candidates need an initial context preview.
+                    // Selected sessions already have the verified thread/read path above.
+                    for t in head.iter().take(5) {
+                        if !seen.contains(&t.id)
+                            && let Ok(Some(u)) = crate::rollout::context(t)
+                        {
+                            token_usage.insert(t.id.clone(), u);
+                        }
+                    }
+                    threads.extend(head);
+                    for t in threads {
+                        scanning.insert(t.id.clone());
+                        exec_index.insert(t.id.clone(), t);
+                    }
+                    if cursor.is_none() {
+                        exec_index.retain(|id, _| scanning.contains(id));
+                    }
+                    Ok(exec_index.values().cloned().collect())
+                })()
+                .map_err(|e| e.to_string())
+            });
             Ok(Update {
+                exec,
                 loaded,
                 token_usage,
                 rows,
@@ -521,7 +695,9 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
         })();
         let update = match operation {
             Ok(update) => {
-                if update.rows.iter().any(|(_, r, _)| r.is_err()) {
+                if matches!(update.exec, Some(Err(_)))
+                    || update.rows.iter().any(|(_, r, _)| r.is_err())
+                {
                     // 기존 연결과 그 연결의 토큰 캐시를 함께 버려 다음 요청에서 새로 연결합니다.
                     client = None;
                 }
@@ -531,6 +707,7 @@ fn worker(path: PathBuf, commands: mpsc::Receiver<Query>, results: mpsc::Sender<
                 logging::event("refresh_failed", json!({"failure":logging::failure(&e)}));
                 client = None;
                 Update {
+                    exec: None,
                     loaded: None,
                     rows: Vec::new(),
                     token_usage: BTreeMap::new(),

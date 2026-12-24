@@ -99,6 +99,8 @@ pub struct Thread {
     #[serde(default, skip_serializing)]
     pub reasoning_effort: Option<String>,
     pub created_at: i64,
+    #[serde(default, skip_serializing)]
+    pub(crate) updated_at: Option<i64>,
     pub status: Status,
     #[serde(default)]
     pub name: Option<String>,
@@ -123,6 +125,10 @@ pub(crate) enum WaitReason {
 }
 
 impl Thread {
+    pub(crate) fn is_exec(&self) -> bool {
+        self.source == "exec"
+    }
+
     /// 제목이 없으면 서버의 서브에이전트 식별 정보, 마지막으로 Thread ID를 표시합니다.
     /// 표시만 계산하며 원본 메타데이터와 CLI JSON은 바꾸지 않습니다.
     pub fn title(&self) -> Cow<'_, str> {

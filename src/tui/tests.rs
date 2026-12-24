@@ -442,6 +442,7 @@ fn received_context_displays_capacity_and_last_request_separately() {
     use crate::usage::{ThreadTokenUsage, TokenUsageBreakdown};
     let observation = TokenUsageObservation {
         usage: ThreadTokenUsage {
+            total: None,
             model_context_window: Some(760000),
             last: TokenUsageBreakdown {
                 input_tokens: 148944,
@@ -589,6 +590,7 @@ fn context_in_collapsed_rows_uses_seven_cells_and_keeps_updated_column() {
     use crate::usage::{ThreadTokenUsage, TokenUsageBreakdown};
     let mut observation = TokenUsageObservation {
         usage: ThreadTokenUsage {
+            total: None,
             model_context_window: Some(760000),
             last: TokenUsageBreakdown {
                 input_tokens: 305790,
@@ -1787,6 +1789,7 @@ fn vertical_rows_fit_narrow_terminals() {
     .unwrap();
     let usage = TokenUsageObservation {
         usage: crate::usage::ThreadTokenUsage {
+            total: None,
             model_context_window: Some(112_000),
             last: crate::usage::TokenUsageBreakdown {
                 input_tokens: 32_000,
