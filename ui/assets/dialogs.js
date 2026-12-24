@@ -20,7 +20,7 @@ export function showHelp() {
     ["m", "모니터링·선택 전환", "Switch monitor / selection"],
     ["v", "세로 모니터링·목록 전환", "Vertical monitor / list"],
     ["g", "그룹 전환", "Toggle groups"],
-    ["s", "유형 필터 · ❯ CLI / ⚙ EXEC · Working* 최근 활동 추정", "Source · ❯ CLI / ⚙ EXEC · Working* recent activity only"],
+    ["s", "유형 필터 · ❯ CLI / ▶ EXEC · Working* 최근 활동 추정", "Source · ❯ CLI / ▶ EXEC · Working* recent activity only"],
     ["f", "조회 기간 변경", "Cycle date range"],
     ["c", "최근 대화 열기", "Open conversation"],
     ["n p", "이전·다음 대화 페이지", "Older / newer messages"],

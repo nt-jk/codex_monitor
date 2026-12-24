@@ -1381,7 +1381,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             if !monitor {
                 heading_lines.push(Line::from(vec![
                     Span::styled("❯ CLI ", Style::default().fg(Color::Cyan)),
-                    Span::styled("⚙ EXEC ", Style::default().fg(Color::Magenta)),
+                    Span::styled("▶ EXEC ", Style::default().fg(Color::Magenta)),
                     Span::raw(format!(
                         "· s {}{}",
                         state.source.label(),
@@ -1559,7 +1559,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                         return row_from_lines(lines);
                     }
                     let exec = thread.is_some_and(Thread::is_exec);
-                    let icon = if exec { "⚙" } else { "❯" };
+                    let icon = if exec { "▶" } else { "❯" };
                     let title = format!("{icon} {title}");
                     let status = backend.observed_status(id, now);
                     let error = session.error;

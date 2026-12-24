@@ -152,9 +152,9 @@ fn content(lang: Language, coverage: &str, width: usize) -> Vec<Line<'static>> {
                     &mut left,
                     "s",
                     if lang == Language::Kor {
-                        "유형 필터 · ❯ CLI / ⚙ EXEC · Working* 최근 작업 감지, 종료 여부 미확인"
+                        "유형 필터 · ❯ CLI / ▶ EXEC · Working* 최근 작업 감지, 종료 여부 미확인"
                     } else {
-                        "Source · ❯ CLI / ⚙ EXEC · Working* recent activity, liveness unknown"
+                        "Source · ❯ CLI / ▶ EXEC · Working* recent activity, liveness unknown"
                     },
                     column,
                 );
