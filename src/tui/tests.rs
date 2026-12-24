@@ -1441,6 +1441,22 @@ fn model_family_badge_uses_aligned_names_and_effort_colors() {
 }
 
 #[test]
+fn status_filter_shortcut_leads_each_main_guide() {
+    for (lang, label) in [
+        (Language::Kor, "d 상태 필터"),
+        (Language::Eng, "d Status filter"),
+    ] {
+        for guide in [
+            Text::SelectionFooter,
+            Text::MonitorGuide,
+            Text::VerticalGuide,
+        ] {
+            assert!(lang.text(guide).starts_with(label));
+        }
+    }
+}
+
+#[test]
 fn help_consumes_keys_and_closes_before_underlying_view() {
     let mut help = None;
     let key = |code| KeyEvent::new(code, KeyModifiers::NONE);

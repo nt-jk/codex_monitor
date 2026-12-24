@@ -75,6 +75,7 @@ QUESTION = "어떤 항목부터 살펴볼까요?"
 
 class Demo:
     show_exec = False
+    completed = False
     empty = offline = missing_quota = answered = unverified = False
     start = int(time.time())
     long_name = False
@@ -139,6 +140,8 @@ class Demo:
                               "reasoningEffort": effort}}
                 elif key == "demo-exec" and method == "thread/turns/list" and params["limit"] == 1:
                     result = {"data":[{"id":"demo","status":"interrupted","startedAt":self.start}]}
+                    if self.completed:
+                        result["data"][0].update(status="completed", completedAt=int(time.time()))
                 elif key == "demo-exec" and method == "thread/items/list":
                     result = {"data":[{"turnId":"demo","completedAtMs":int(time.time()*1000),
                         "item":{"type":"commandExecution","id":"cmd","command":"echo test","exitCode":0,"aggregatedOutput":HTML}},
@@ -249,6 +252,39 @@ def exercise(browser, external):
         press("Space")
         expect(get("[data-id=index] input")).to_be_checked()
         expect(get("#switch")).to_be_enabled()
+        assert get("#statuses label").all_text_contents() == [
+            "ALL", "Working", "Ready", "Input", "Completed", "Error", "Failed",
+            "Inactive", "Recent", "Stale", "Unavailable", "Unknown", "Working*"]
+        all_box = get("#statuses input").first
+        toggle = get("#status-toggle")
+        expect(toggle).to_be_hidden()
+        expect(all_box).to_be_visible()
+        all_box.uncheck()
+        expect(get("#statuses input:checked")).to_have_count(0)
+        expect(get("#rows li")).to_have_count(8)
+        expect(get("#empty")).to_be_hidden()
+        expect(toggle).to_contain_text("0/12")
+        warning = get("#status-warning")
+        expect(warning).to_be_visible()
+        expect(warning).to_have_css("color", "rgb(255, 101, 101)")
+        get("#switch").click()
+        press("v")
+        expect(get("main.monitor")).to_have_count(0)
+        expect(all_box).to_be_focused()
+        get("#statuses input[value=Ready]").check()
+        expect(warning).to_be_hidden()
+        get("#statuses input[value=Ready]").uncheck()
+        expect(warning).to_be_visible()
+        expect(get("#rows li")).to_have_count(8)
+        get("#statuses input[value=Ready]").check()
+        expect(get("[data-id=atlas].reference")).to_be_visible()
+        expect(get("[data-id=index] input")).to_be_checked()
+        get('#statuses input[value="Needs input"]').press("Space")
+        expect(get("#rows li:not(.reference)")).to_have_count(4)
+        expect(get("[data-id=forms]")).to_be_visible()
+        all_box.click()
+        expect(get("#rows li")).to_have_count(8)
+        get("[data-id=index] .title").focus()
         press("ArrowLeft")
         expect(get("[data-id=atlas] .title")).to_be_focused()
         press("g")
@@ -289,7 +325,7 @@ def exercise(browser, external):
         assert set(demo.scans) == {"forms"}
         tab = ctx.new_page()
         tab.goto(link, wait_until="domcontentloaded")
-        expect(tab.locator("input:checked")).to_have_count(2)
+        expect(tab.locator("#rows input:checked")).to_have_count(2)
         expect(tab.locator("#detail")).not_to_be_visible()
         tab.locator("[data-id=forms] .title").click()
         expect(tab.locator("#activity")).to_contain_text(QUESTION)
@@ -341,6 +377,13 @@ def exercise(browser, external):
         for width in (1320, 1060, 860, 640, 375, 320):
             page.set_viewport_size({"width": width, "height": 840})
             fits()
+            if width <= 1060:
+                expect(all_box).to_be_hidden()
+                expect(toggle).to_have_text("상태 전체" if external else "Status All")
+                toggle.click()
+                expect(all_box).to_be_visible()
+                assert get("#statuses").evaluate("e => e.scrollWidth <= e.clientWidth")
+                toggle.click()
         page.emulate_media(forced_colors="active")
         get("[data-id=atlas] .title").click()
         expect(get("#detail")).to_be_visible()
@@ -369,11 +412,12 @@ def exercise(browser, external):
         demo.offline = False
         refresh()
         expect(get("#connection")).to_have_attribute("data-level", "ready")
-        expect(get("input:checked")).to_have_count(2)
+        expect(get("#rows input:checked")).to_have_count(2)
         expect(get("#chat")).to_be_enabled()
         press("Escape")
         korean("ㅡ")
         expect(get("main.monitor")).to_be_visible()
+        expect(get("#switch")).to_be_enabled()
         press("m")
         expect(get("#source")).to_be_visible()
         demo.show_exec = True
@@ -405,6 +449,27 @@ def exercise(browser, external):
         expect(get("main.monitor.vertical")).to_be_visible()
         expect(get("#rows input:checked")).to_have_count(3)
         expect(get("[data-id=demo-exec] svg.exec")).to_be_visible()
+        expect(all_box).to_be_hidden()
+        toggle.press("Enter")
+        all_box.uncheck()
+        toggle.click()
+        expect(all_box).to_be_visible()
+        expect(warning).to_be_visible()
+        press("m")
+        expect(get("main.monitor.vertical")).to_be_visible()
+        get("#statuses input[value=Completed]").check()
+        expect(warning).to_be_hidden()
+        toggle.click()
+        expect(toggle).to_contain_text("1/12")
+        expect(all_box).to_be_hidden()
+        expect(get("#rows li")).to_have_count(0)
+        demo.completed = True
+        refresh()
+        expect(get("[data-id=demo-exec] .status")).to_contain_text("Completed", timeout=15000)
+        expect(get("#rows li")).to_have_count(1)
+        toggle.click()
+        all_box.click()
+        expect(get("#rows input:checked")).to_have_count(3)
         assert page.evaluate("!localStorage.length && !sessionStorage.length && !document.cookie")
         assert all(url.startswith(link.split("#")[0]) for url in requests)
         assert not errors, errors

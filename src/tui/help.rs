@@ -130,6 +130,7 @@ fn content(lang: Language, coverage: &str, width: usize) -> Vec<Line<'static>> {
             Text::HelpSelection,
             &[
                 ("Space", Text::HelpPick),
+                ("d", Text::HelpStatusFilter),
                 ("f", Text::HelpDates),
                 ("Tab", Text::HelpSwitch),
                 ("v", Text::HelpVertical),
@@ -369,7 +370,9 @@ mod tests {
                     assert!(line.width() <= width, "width {width}: {line}");
                 }
                 assert!(!text.chars().any(|ch| ('ㄱ'..='ㅣ').contains(&ch)));
-                for key in ["Enter", "Space", "Tab", "Ctrl+C", "g", "f", "c", "n", "p"] {
+                for key in [
+                    "Enter", "Space", "Tab", "Ctrl+C", "g", "d", "f", "c", "n", "p",
+                ] {
                     assert!(
                         lines
                             .iter()

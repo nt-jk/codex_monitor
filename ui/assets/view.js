@@ -96,7 +96,7 @@ function quota({weekly, status}) {
   }
 }
 
-export function header(state, { editing, grouped, vertical }, desktop) {
+export function header(state, { editing, grouped, vertical }, desktop, matching) {
   const selected = state.scope === "selected";
   const count = state.selectedIds.length;
   $("#connection").dataset.level = state.connection;
@@ -117,7 +117,8 @@ export function header(state, { editing, grouped, vertical }, desktop) {
   $("#switch").title = $("#switch span").textContent + " (m)";
   summary(state.sessions);
   quota(state.quota);
-  $("#heading").replaceChildren(t("세션 목록", "Sessions"), el("small", state.sessions.length));
+  $("#heading").replaceChildren(t("세션 목록", "Sessions"), el("small", matching));
+  $("#statuses").setAttribute("aria-label", t("표시 상태", "Status filter"));
   const options = ranges();
   [...$("#range").options].forEach((el, i) => { if (el.text !== options[i]) el.text = options[i]; });
   const source = $("#source");
@@ -155,25 +156,33 @@ export function header(state, { editing, grouped, vertical }, desktop) {
     $("#hints").append(hint);
   }
   const empty = $("#empty");
-  empty.hidden = state.sessions.length > 0;
-  empty.textContent = state.connection === "ready"
+  empty.hidden = matching > 0;
+  empty.textContent = state.sessions.length ? t("선택한 상태에 해당하는 세션이 없습니다.", "No sessions match the selected statuses.")
+    : state.connection === "ready"
     ? t("이 기간에 표시할 세션이 없습니다.", "No sessions in this date range.")
     : state.connection === "loading" ? t("세션을 불러오는 중…", "Loading sessions…")
     : t("Codex 데몬에 연결할 수 없습니다. 자동으로 다시 시도합니다.", "Cannot reach the Codex daemon. Retrying automatically.");
 }
 
-// 접힘과 포커스만 탭에서 관리한다. 트리 순서·순환 처리와 실제 선택은 서버가 담당한다.
-export function visibleRows(state, grouped, collapsed) {
-  if (!grouped) return state.sessions.map(s => ({ ...s, depth: 0 }));
-  const children = new Set(state.tree.map(n => n.parentId));
-  const byId = new Map(state.sessions.map(s => [s.id, s]));
+// 서버의 부모 우선 순서를 이용해 일치하는 행의 조상만 참고 행으로 남긴다.
+export function visibleRows(state, grouped, collapsed, sessions) {
+  if (!grouped) return sessions.map(s => ({ ...s, depth: 0 }));
+  const byId = new Map(sessions.map(s => [s.id, s]));
+  const children = new Set();
+  for (let i = state.tree.length - 1; i >= 0; i--) {
+    const node = state.tree[i];
+    if (byId.has(node.id) || children.has(node.id)) children.add(node.parentId);
+  }
+  const titles = new Map(state.sessions.map(s => [s.id, s.title]));
   const depths = new Map();
   const rows = [];
   for (const node of state.tree) {
+    if (!byId.has(node.id) && !children.has(node.id)) continue;
     if (node.parentId != null && (!depths.has(node.parentId) || collapsed.has(node.parentId))) continue;
     const depth = (depths.get(node.parentId) ?? -1) + 1;
     depths.set(node.id, depth);
-    rows.push({ ...node, ...byId.get(node.id), depth, branch: children.has(node.id) });
+    const session = byId.get(node.id) ?? {reference: true, title: node.title ?? titles.get(node.id)};
+    rows.push({ ...node, ...session, depth, branch: children.has(node.id) });
   }
   return rows;
 }

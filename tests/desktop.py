@@ -40,10 +40,35 @@ async function desktopCheck() {
   const press = key => document.body.dispatchEvent(new KeyboardEvent("keydown", {key, bubbles:true}));
   const modified = () => getComputedStyle(document.body).getPropertyValue("--test-version").trim();
   if (!state.selectedIds.length) {
-    if (state.scope !== "candidates" || rows.length !== 8 || modified()) throw new Error("initial");
+    await wait(() => rows.some(row => row.status === "Completed"));
+    if (state.scope !== "candidates" || rows.length !== 9 || modified()) throw new Error("initial");
+    const filters = [...document.querySelectorAll("#statuses label")];
+    if ($("#status-toggle").offsetWidth) $("#status-toggle").click();
+    const order = "ALL Working Ready Input Completed Error Failed Inactive Recent Stale Unavailable Unknown Working*";
+    if (filters.map(label => label.textContent).join(" ") !== order ||
+        filters.some(label => !label.offsetWidth || !label.querySelector("input").checked) ||
+        $("#statuses").scrollWidth > $("#statuses").clientWidth) throw new Error("status layout");
+    filters[0].click();
+    if (rows.length !== 9 || $("#status-warning").hidden || document.querySelector("#statuses input:checked"))
+      throw new Error("missing status warning");
+    if ($("#status-toggle").offsetWidth) $("#status-toggle").click();
+    if (!$("#statuses").offsetWidth) throw new Error("closed without a status");
+    filters[4].click();
+    if (!$("#status-warning").hidden) throw new Error("stale status warning");
+    if (rows.length !== 1 || rows[0].id !== "demo-exec") throw new Error("completed filter");
+    filters[3].click();
+    if (rows.length !== 2 || !rows.some(row => row.id === "forms")) throw new Error("input filter");
+    if ($("#status-toggle").offsetWidth) $("#status-toggle").click();
     await select({threadIds:["forms"]});
     press("ㅍ");
     await wait(() => !view.editing && $("main.vertical.monitor") && rows.length === 1);
+    if ($("#statuses").offsetWidth || !$("#status-toggle").textContent.includes("2/12"))
+      throw new Error("collapsed status filter");
+    $("#status-toggle").click();
+    filters[3].click();
+    if (rows.length || state.selectedIds[0] !== "forms") throw new Error("hidden selection");
+    filters[0].click();
+    if (rows.length !== 1 || rows[0].id !== "forms") throw new Error("restore selection");
     press("v");
     if ($("main.vertical")) throw new Error("vertical");
     press("ㅊ");
@@ -75,6 +100,7 @@ def wait_for(process, check, message):
 @contextlib.contextmanager
 def desktop():
     demo = Demo()
+    demo.show_exec = demo.completed = True
     with tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="desktop-") as tmp:
         root = Path(tmp)
         socket = root / "test.sock"

@@ -25,7 +25,10 @@ impl Language {
             Text::Select => ("세션 선택", "Session selection"),
             Text::Monitor => ("미니 모니터링", "Mini monitoring"),
             Text::Vertical => ("세로 보기", "Vertical view"),
-            Text::VerticalGuide => ("v 미니  Tab 선택  g  ?", "v Mini  Tab Select  g  ?"),
+            Text::VerticalGuide => (
+                "d 상태 필터  v 미니  Tab 선택  g  ?",
+                "d Status filter  v Mini  Tab Select  g  ?",
+            ),
             Text::ToMonitor => ("미니 모니터링으로 전환", "Switch to mini monitoring"),
             Text::ToSelection => ("세션 선택으로 전환", "Change session selection"),
             Text::Selected => ("선택", "selected"),
@@ -64,8 +67,8 @@ impl Language {
                 "[ ] excluded  [✓] monitored | Space: select  Tab: mini monitor  Enter: details ▶/▼",
             ),
             Text::MonitorGuide => (
-                "Tab 선택  v 세로  g 그룹 전환  ? 도움말",
-                "Tab: select  v: vertical  g: grouping  ?: help",
+                "d 상태 필터  Tab 선택  v 세로  g 그룹 전환  ? 도움말",
+                "d Status filter  Tab: select  v: vertical  g: grouping  ?: help",
             ),
             Text::ChooseFirst => (
                 "선택한 세션이 없습니다. Space로 하나 이상 선택한 뒤 Tab을 누르세요.",
@@ -76,8 +79,8 @@ impl Language {
                 "Selection is locked while monitoring. Press Tab, then Space to edit selection.",
             ),
             Text::SelectionFooter => (
-                "Tab 미니  v 세로  g 그룹 전환  ? 도움말",
-                "Tab: mini  v: vertical  g: grouping  ?: help",
+                "d 상태 필터  Tab 미니  v 세로  g 그룹 전환  ? 도움말",
+                "d Status filter  Tab: mini  v: vertical  g: grouping  ?: help",
             ),
             Text::HelpHint => ("? 도움말", "? for help"),
             Text::HelpTitle => ("도움말", "Help"),
@@ -118,6 +121,10 @@ impl Language {
             Text::HelpDates => (
                 "기간 변경 (선택 화면)",
                 "Change date range (selection screen)",
+            ),
+            Text::HelpStatusFilter => (
+                "상태 필터 열기 · ↑↓ 이동, Space 체크/해제, ALL 전체 전환, Enter 닫기",
+                "Open status filter · ↑↓ move, Space toggle, ALL toggle all, Enter close",
             ),
             Text::HelpSwitch => (
                 "선택에서 미니로, 모니터에서 선택으로",
@@ -288,6 +295,7 @@ pub enum Text {
     HelpRefresh,
     HelpPick,
     HelpDates,
+    HelpStatusFilter,
     HelpSwitch,
     HelpVertical,
     HelpBack,

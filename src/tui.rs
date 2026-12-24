@@ -35,6 +35,7 @@ use std::{
 pub(crate) mod activity_view;
 mod conversation;
 mod help;
+mod status_filter;
 
 /// Preserve the focused session across metadata refreshes that insert/reorder list rows.
 /// Only in-memory table selection changes; checked targets and expanded IDs stay untouched.
@@ -1273,6 +1274,7 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
     let mut collapsed = HashSet::new();
     let mut grouped = false;
     let mut help = None;
+    let mut statuses = status_filter::Filter::default();
     let mut table_state = TableState::default().with_selected(Some(0));
     let mut focus_anchor: Option<String> = None;
     let mut notice = None;
@@ -1294,7 +1296,10 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
         let activity = backend.activity();
         let threads = &state.threads;
         let quota = state.quota.as_ref();
-        let tree_ids = targets.ids;
+        let mut tree_ids = targets.ids;
+        if statuses.active() {
+            tree_ids.retain(|id| statuses.includes(backend.observed_status(id, now)));
+        }
         let outside = targets.outside_filter;
         let tree_rows = crate::tree::display_rows(&tree_ids, threads, &collapsed, grouped);
         let count = tree_rows.len();
@@ -1314,6 +1319,9 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
             .map(|row| row.id.clone());
         // 현재 메모리 상태로 화면을 그립니다. 이 클로저 안에서 데몬 조회를 하지 않습니다.
         terminal.draw(|frame| {
+            if statuses.render(frame, lang) {
+                return;
+            }
             if let Some(scroll) = help.as_mut() {
                 page_step.set(help::page_height(frame.area().height));
                 help::render(
@@ -1447,10 +1455,16 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                 footer.clear();
             }
             if let Some(message) = notice {
-                footer.push(Line::styled(
-                    lang.text(message),
-                    Style::default().fg(Color::Yellow),
-                ));
+                let color = if matches!(message, Text::ChooseFirst) {
+                    Color::Red
+                } else {
+                    Color::Yellow
+                };
+                footer.extend(
+                    wrapped_lines(lang.text(message), frame.area().width as usize, 0)
+                        .into_iter()
+                        .map(|line| line.style(Style::default().fg(color))),
+                );
             }
             if let Some(error) = &state.connection_error {
                 footer.push(Line::styled(clean(error), Style::default().fg(Color::Red)));
@@ -1802,7 +1816,13 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
                             })
                             .into()
                         })
-                        .title_bottom(if vertical {
+                        .title_bottom(if statuses.active() {
+                            if lang == Language::Kor {
+                                "d 상태 필터 적용 중"
+                            } else {
+                                "d Status filter active"
+                            }
+                        } else if vertical {
                             lang.text(Text::VerticalGuide)
                         } else if monitor {
                             lang.text(Text::MonitorGuide)
@@ -1848,6 +1868,9 @@ pub fn run_with_language(socket: PathBuf, lang: Language) -> Result<()> {
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
         {
+            if history.is_none() && help.is_none() && statuses.handle(key) {
+                continue;
+            }
             if handle_help_key(key, &mut help, page_step.get()) {
                 continue;
             }

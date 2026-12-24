@@ -86,6 +86,17 @@ h2 small { display: inline-block; padding: .04rem .47rem; border-radius: .4rem; 
 select { appearance: none; padding: 0 1.95rem 0 2.15rem; }
 .tools { gap: .5rem; }
 .tools svg { width: 1rem; height: 1rem; }
+#status-toggle { display: none; padding-inline: .65rem; gap: .3rem; }
+#status-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+#status-toggle.filtered { color: var(--accent); }
+#statuses {
+  display: flex; flex-wrap: wrap; gap: .2rem 1rem; padding: .55rem var(--pad);
+  border-bottom: 1px solid var(--border); font-size: .82rem; color: var(--soft);
+}
+#statuses label { display: flex; align-items: center; gap: .35rem; min-height: 1.6rem; cursor: pointer; }
+#statuses input { margin: 0; accent-color: var(--accent); }
+#statuses label:first-child { color: var(--accent); font-weight: 600; }
+#status-warning { color: #ff6565; font-weight: 600; padding: .5rem var(--pad); }
 .grid {
   display: grid; align-items: center; padding: .85rem var(--pad); gap: 1rem;
   grid-template-columns: minmax(0, 2fr) 8rem minmax(9rem, 1fr) minmax(8rem, .85fr) 5rem 4.25rem;
@@ -182,6 +193,12 @@ article.user b { color: var(--active); }
 #keys dt { color: var(--soft); }
 #keys kbd + kbd { margin-left: .3rem; }
 
+@container sessions (max-width: 70rem) {
+  #status-toggle { display: flex; }
+  #list .tools { margin-left: auto; }
+  .toolbar:has(#status-toggle[aria-expanded="false"]) + #statuses:has(input:checked) { display: none; }
+  #statuses { display: grid; grid-template-columns: repeat(auto-fit, minmax(7rem, 1fr)); }
+}
 @container sessions (max-width: 61rem) {
   .grid { grid-template-columns: minmax(0, 1fr) 7.25rem 6.7rem 6rem 4.3rem 3.65rem; gap: .6rem; padding-inline: 1rem; }
   .settings { flex-direction: column; align-items: start; gap: .12rem; }

@@ -1,4 +1,4 @@
-import { $, t, header, visibleRows, list, detail, activity } from "./assets/view.js";
+import { $, t, el, header, visibleRows, list, detail, activity } from "./assets/view.js";
 import { openHistory, checkHistory, dialogKey } from "./assets/dialogs.js";
 
 // 독립 창은 문서 초기화 시 키를 받는다. 웹 모드는 기존 링크를 사용한다.
@@ -12,6 +12,42 @@ let detailId, detailRequest, detailTimer, detailVersion;
 const current = () => rows.find(row => row.id === view.focus);
 const focusedTitle = () => $('#rows .title[tabindex="0"]');
 const notice = text => { $("#notice").textContent = text; };
+
+const statuses = ["Working", "Ready", "Needs input", "Completed", "Error", "Failed",
+  "Inactive", "Recent", "Stale", "Unavailable", "Unknown", "Working*"];
+const hiddenStatuses = new Set();
+const noStatusChecked = () => hiddenStatuses.size === statuses.length;
+const statusToggle = $("#status-toggle");
+statusToggle.onclick = () => {
+  if (noStatusChecked()) return;
+  statusToggle.ariaExpanded = statusToggle.ariaExpanded === "true" ? "false" : "true";
+};
+const boxes = ["ALL", ...statuses].map(name => {
+  const box = el("input");
+  box.type = "checkbox";
+  box.autocomplete = "off";
+  box.checked = true;
+  box.value = name;
+  const label = el("label");
+  label.append(box, name === "Needs input" ? "Input" : name);
+  $("#statuses").append(label);
+  box.onchange = () => {
+    for (const status of name === "ALL" ? statuses : [name]) {
+      if (box.checked) hiddenStatuses.delete(status);
+      else hiddenStatuses.add(status);
+    }
+    for (const item of boxes.slice(1)) item.checked = !hiddenStatuses.has(item.value);
+    boxes[0].checked = hiddenStatuses.size === 0;
+    boxes[0].indeterminate = hiddenStatuses.size > 0 && hiddenStatuses.size < statuses.length;
+    const warning = $("#status-warning");
+    warning.hidden = !noStatusChecked();
+    if (!warning.hidden) {
+      warning.textContent = t("상태를 하나 이상 체크하세요.", "Check at least one status.");
+    }
+    render();
+  };
+  return box;
+});
 
 async function request(path, options = {}) {
   const headers = { Authorization: "Bearer " + key };
@@ -72,7 +108,9 @@ function render() {
   if (!online) return;
   const previous = rows.find(s => s.id === view.detail);
   const hadFocus = $("#rows").contains(document.activeElement) || $("#detail").contains(document.activeElement);
-  rows = visibleRows(state, view.grouped, view.collapsed);
+  const filtering = hiddenStatuses.size > 0 && !noStatusChecked();
+  const matching = filtering ? state.sessions.filter(s => !hiddenStatuses.has(s.status)) : state.sessions;
+  rows = visibleRows(state, view.grouped, view.collapsed, matching);
   const parents = new Map(state.tree.map(n => [n.id, n.parentId]));
   const visible = new Set(rows.map(s => s.id));
   while (view.focus != null && !visible.has(view.focus)) view.focus = parents.get(view.focus);
@@ -83,7 +121,10 @@ function render() {
   $("main").classList.toggle("vertical", view.vertical);
   $("main").classList.toggle("monitor", state.scope === "selected");
   $("#workspace").classList.toggle("split", !!inspected);
-  header(state, view, desktop);
+  header(state, view, desktop, matching.length);
+  statusToggle.classList.toggle("filtered", filtering);
+  const count = hiddenStatuses.size ? `${statuses.length - hiddenStatuses.size}/${statuses.length}` : t("전체", "All");
+  $("#status-toggle span").textContent = t("상태 ", "Status ") + count;
   list(rows, state, view);
   detail(inspected);
   if (!inspected?.historyAvailable || detailId !== inspected.id ||
@@ -129,6 +170,10 @@ function toggle(s) {
 
 function switchMode(vertical) {
   if (view.editing) return;
+  if (noStatusChecked()) {
+    boxes[0].focus();
+    return;
+  }
   if (state.scope === "candidates") {
     if (!state.selectedIds.length) return notice(t("먼저 세션을 선택하세요.", "Select a session first."));
     view.startVertical = vertical;
